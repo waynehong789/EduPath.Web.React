@@ -1,0 +1,16 @@
+import {fetchAuthSession} from 'aws-amplify/auth';
+const base=import.meta.env.VITE_API_BASE||'/api';
+export const isDev=import.meta.env.VITE_DEV_AUTH==='true';
+export type Question={id:string;questionId:string;ordinal:number;text:string;options:string[];selectedIndex:number|null;skill:string;reviewState:string;legacyReviewStatus:string|null;correctIndex?:number;explanation?:string;isCorrect?:boolean|null};
+export type Attempt={id:string;mode:'FULL'|'DAILY'|'REVISION';status:'IN_PROGRESS'|'SUBMITTED'|'EXPIRED';startedAt:string;deadlineAt:string;submittedAt:string|null;score:number|null;answered:number|null;total:number;items:Question[]};
+export type Result={id:string;mode:string;status:string;score:number;answered:number;total:number;startedAt:string;submittedAt:string};
+let devUser='demo-student';export function setDevUser(value:string){devUser=value}
+export function getDevUser(){return devUser}
+export async function request<T>(path:string,method='GET',body?:unknown):Promise<T>{
+ const headers:Record<string,string>={'Content-Type':'application/json'};
+ if(isDev)headers['x-dev-user-id']=devUser;
+ else {const token=(await fetchAuthSession()).tokens?.accessToken?.toString();if(!token)throw Error('Please sign in');headers.Authorization=`Bearer ${token}`}
+ const r=await fetch(`${base}${path}`,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+ if(!r.ok){const data=await r.json().catch(()=>({error:`HTTP ${r.status}`}));throw Error(data.error||`HTTP ${r.status}`)}
+ return r.json() as Promise<T>;
+}
