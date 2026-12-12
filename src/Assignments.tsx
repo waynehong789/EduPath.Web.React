@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
+import QuestionReview from './QuestionReview';
 import {Link} from 'react-router-dom';
 import {request, subjectLabels, type Attempt, type Subject} from './api';
 
@@ -16,7 +17,7 @@ const formatDue = (date: string) => new Date(date).toLocaleString('en-AU', {date
 
 export function ClassroomAssignments({classroomId, students}: {classroomId: string; students: Student[]}) {
  const path = `/assignments/classrooms/${classroomId}`;
- const [data, setData] = useState<{assignments: (Assignment & {recipients: Recipient[]})[]; tests: Assessment[]; papers:ReadyPaper[]} | null>(null);
+ const [data, setData] = useState<{assignments: (Assignment & {visible:number; submitted:number})[]; tests: Assessment[]; papers:ReadyPaper[]} | null>(null);
  const [title, setTitle] = useState('');
  const [assessment, setAssessment] = useState('');
  const [minutes,setMinutes]=useState('30');
@@ -76,6 +77,7 @@ export function ClassroomAssignments({classroomId, students}: {classroomId: stri
 
  return <section aria-label="Classroom assignments">
   <h3>Assignments</h3>
+  <GenerationUsage/>
   {students.length === 0 ? <p>Approve a student before assigning an assessment.</p> : data && <form className="assignment-form" onSubmit={assign}>
    <label>Task title <input value={title} onChange={event => setTitle(event.target.value)} maxLength={100} required disabled={busy}/></label>
    <label>Assessment <select value={assessment} onChange={event => {
@@ -121,13 +123,9 @@ export function ClassroomAssignments({classroomId, students}: {classroomId: stri
   {!data && !error && <p role="status">Loading assignments…</p>}
   {data?.assignments.length === 0 && <p>No assignments yet.</p>}
   {data?.assignments.map(assignment => <details key={assignment.id}>
-   <summary><strong>{assignment.title}</strong> · {assignment.recipients.filter(item => item.status === 'SUBMITTED').length}/{assignment.recipients.length} submitted</summary>
+   <summary><strong>{assignment.title}</strong> · {assignment.submitted}/{assignment.visible} submitted</summary>
    <p>{subjectLabels[assignment.subject]} · {assignment.minutes} min {assignment.teacherPaperRevision&&'(v'+assignment.teacherPaperRevision+')'} / Due {formatDue(assignment.dueAt)}</p>
-   {assignment.recipients.length === 0 ? <p>No current class members on this task.</p> : <ul>
-    {assignment.recipients.map(recipient => <li key={recipient.id}>
-     {recipient.displayName} · {statusLabel[recipient.status]}{recipient.score !== null && <> · {recipient.score}/{recipient.total}</>}
-    </li>)}
-   </ul>}
+   <AssignmentReport key={students.map(s=>s.id).join()} id={assignment.id}/>
   </details>)}
  </section>;
 }
@@ -155,4 +153,78 @@ export function MyTasks() {
     : task.attemptId && <Link to={`/review/${task.attemptId}`}>Review answers</Link>}
   </article>)}
  </section>;
+}
+
+type Accuracy = {skill:string;correct:number;received:number;unanswered:number};
+type Report = {
+ counts:Record<Status,number>; completion:number|null; average:number|null; scored:number; total:number;
+ students:Omit<Recipient,'total'>[];
+ questions:Accuracy[]; skills:Accuracy[];
+};
+const percent=(value:number|null)=>value===null?'No data':Number((value*100).toFixed(1))+'%';
+
+function Resource<T>({path,children}:{path:string;children:(data:T)=>React.ReactNode}){
+ const [data,setData]=useState<T|null>(null);
+ const [error,setError]=useState('');
+ const [version,reload]=useState(0);
+ useEffect(()=>{
+  let active=true;
+  request<T>(path).then(value=>{if(active)setData(value)}).catch(e=>{if(active)setError(String(e))});
+  return ()=>{active=false};
+ },[path,version]);
+ return <>
+  {error?<p role="alert">{error}</p>:data?children(data):<p role="status">Loading...</p>}
+  {(error||data)&&<button type="button" className="secondary" onClick={()=>{
+   setData(null);setError('');reload(v=>v+1);
+  }}>{error?'Retry':'Refresh'}</button>}
+ </>;
+}
+
+function AssignmentReport({id}:{id:string}){
+ const [open,setOpen]=useState(false);
+ const path='/assignments/'+id+'/report';
+ return <>
+  <button type="button" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'Close report':'View report'}</button>
+  {open&&<Resource<Report> path={path}>{r=><>
+   <p>Includes only current approved recipients. Completion {percent(r.completion)} ({r.counts.SUBMITTED}/{r.students.length}).</p>
+   <p>{(Object.keys(statusLabel) as Status[]).map(k=>statusLabel[k]+' '+r.counts[k]).join(' / ')}</p>
+   <p><strong>Average {r.average===null?'No data':Number(r.average.toFixed(2))+'/'+r.total}</strong> &middot; {r.scored} valid submitted scores</p>
+   {!r.students.length&&<p>No current recipients.</p>}
+   {r.students.map(student=><StudentResult key={student.id} student={student} total={r.total} path={path+'/'+student.id}/>)}
+   <h4>Question accuracy</h4>
+   <p>Correct out of submitted attempts containing each question. Unanswered counts as incorrect.</p>
+   <ol>{r.questions.map((q,i)=><AccuracyRow key={i} row={q}/>)}</ol>
+   <h4>Skill accuracy</h4>
+   <p>Each question received in a submitted attempt counts once.</p>
+   <ul>{r.skills.map(q=><AccuracyRow key={q.skill} row={q}/>)}</ul>
+  </>}</Resource>}
+ </>;
+}
+
+function AccuracyRow({row:q}:{row:Accuracy}){
+ return <li>{q.skill||'Unlabelled'} &middot; <strong>{percent(q.received?q.correct/q.received:null)}</strong> ({q.correct}/{q.received}) &middot; {q.unanswered} unanswered</li>;
+}
+
+function StudentResult({student,total,path}:{student:Report['students'][number];total:number;path:string}){
+ const [open,setOpen]=useState(false);
+ return <div>
+  {student.displayName} &middot; {statusLabel[student.status]} {student.score!==null&&student.score+'/'+total}
+  {student.status==='SUBMITTED'&&<button type="button" className="secondary" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'Hide answers':'Review answers'}</button>}
+  {open&&<Resource<Attempt> path={path}>{a=><QuestionReview items={a.items} answerLabel="Student answer"/>}</Resource>}
+ </div>;
+}
+
+function GenerationUsage(){
+ const [path,setPath]=useState('');
+ return <details>
+  <summary>My generation usage</summary>
+  <p>Recorded usage for your AI and PDF jobs created during the selected period.</p>
+  {[7,30,90].map(days=><button type="button" className="secondary" key={days} onClick={()=>{
+   const now=Date.now();
+   setPath('/assignments/usage?from='+new Date(now-days*86400000).toISOString()+'&to='+new Date(now).toISOString());
+  }}>Last {days} days</button>)}
+  {path&&<Resource<{jobs:number;questions:number;calls:number;tokens:number}> key={path} path={path}>{u=>
+   <p>{u.jobs} jobs &middot; {u.questions} questions &middot; {u.calls} calls &middot; {u.tokens} tokens</p>
+  }</Resource>}
+ </details>;
 }
