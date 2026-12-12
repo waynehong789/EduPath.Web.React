@@ -15,7 +15,9 @@ export async function request<T>(path:string,method='GET',body?:unknown):Promise
  const headers:Record<string,string>={'Content-Type':'application/json'};
  if(isDev)headers['x-dev-user-id']=devUser;
  else {const token=(await fetchAuthSession()).tokens?.accessToken?.toString();if(!token)throw Error('Please sign in');headers.Authorization=`Bearer ${token}`}
- const r=await fetch(`${base}${path}`,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+ if(body instanceof File)headers['Content-Type']='application/pdf';
+ const r=await fetch(`${base}${path}`,{method,headers,body:body===undefined?undefined:body instanceof File?body:JSON.stringify(body)});
  if(!r.ok){const data=await r.json().catch(()=>({error:`HTTP ${r.status}`}));throw Error(data.error||`HTTP ${r.status}`)}
+ if(r.headers.get('content-type')?.startsWith('image/png'))return r.blob() as Promise<T>;
  return r.json() as Promise<T>;
 }

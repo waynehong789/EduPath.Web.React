@@ -31,7 +31,7 @@ export function GeneratePaper({subject,title,yearLevel}:{subject:Subject;title:s
  </form>;
 }
 
-type Job={id:string;status:string;generatedCount:number;requestedCount:number;progress:number;
+type Job={jobType:string;id:string;status:string;generatedCount:number;requestedCount:number;progress:number;
  paperRevision:number;errorCode:string|null;retryCount:number};
 export function JobProgress({id,revision,disabled,refresh}:{id:string;revision:number;disabled:boolean;refresh:()=>Promise<void>}){
  const path='/teacher/jobs/'+id;
@@ -68,9 +68,9 @@ export function JobProgress({id,revision,disabled,refresh}:{id:string;revision:n
  return <section aria-label="AI generation">
   <div className="paperRow" role="status">
    <progress value={job.progress} max={100} aria-label="Generation progress"/>
-   <strong>{job.generatedCount}/{job.requestedCount} generated · {job.status.replaceAll('_',' ')}</strong>
+   <strong>{job.jobType==='PDF'?job.generatedCount+' extracted':job.generatedCount+'/'+job.requestedCount+' generated'} · {job.status.replaceAll('_',' ')}</strong>
    {running?<button disabled={busy||disabled} onClick={()=>act('cancel')}>Cancel generation</button>:
-    job.status!=='COMPLETED'&&<button disabled={busy||disabled} onClick={()=>act('retry')}>Retry missing questions</button>}
+    job.status!=='COMPLETED'&&<button disabled={busy||disabled} onClick={()=>act('retry')}>{job.jobType==='PDF'?'Retry PDF pages':'Retry missing questions'}</button>}
   </div>
   {running?<p>You can leave this page and return from My Papers. If queued, check that the worker is running.</p>:
    <p>{job.requestedCount-job.generatedCount>0&&<strong>{job.requestedCount-job.generatedCount} still needed. </strong>}
