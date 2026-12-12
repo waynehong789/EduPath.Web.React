@@ -1,14 +1,34 @@
 import {useEffect,useState,useRef,useCallback} from 'react';
 import {Routes,Route,NavLink,useNavigate,useParams} from 'react-router-dom';
 import {signIn,signOut,getCurrentUser,signUp,confirmSignUp,resetPassword,confirmResetPassword,resendSignUpCode} from 'aws-amplify/auth';
-import {request,isDev,setDevUser,type Attempt,type Question,type Result} from './api';
+import {request,isDev,setDevUser,type Account,type RegistrationRole,subjectLabels,type Subject,type Attempt,type Question,type Result} from './api';
+import Family from './Family';
+import Classrooms from './Classrooms';
+import Profile from './Profile';
+import Writing from './Writing';
+import {MyTasks} from './Assignments';
+import {questionText} from './questionText';
+import QuestionReview, {Passages} from './QuestionReview';
 
 type AuthScreen='login'|'register'|'confirm'|'forgot'|'reset';
-function SignIn({onLogin}:{onLogin:()=>Promise<void>}){
+const registrationRoleKey='edupath_registration_role';
+const registrationRoleOptions={STUDENT:'Student',TEACHER:'Teacher',PARENT:'Parent'} as const;
+
+function RoleSelect({role,onChange,disabled}:{role:RegistrationRole|'';onChange:(role:RegistrationRole|'')=>void;disabled:boolean}){
+ return <label>Account role
+  <select value={role} onChange={e=>onChange(e.target.value as RegistrationRole|'')} required disabled={disabled}>
+   <option value="">Choose a role</option>
+   {Object.entries(registrationRoleOptions).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+  </select>
+ </label>;
+}
+
+function SignIn({onLogin,onExistingSession}:{onLogin:(role?:RegistrationRole)=>Promise<void>;onExistingSession:()=>void}){
  const [screen,setScreen]=useState<AuthScreen>('login');
  const [username,setUsername]=useState(isDev?'demo-student':'');
  const [password,setPassword]=useState('');
  const [confirmPassword,setConfirmPassword]=useState('');
+ const [role,setRole]=useState<RegistrationRole|''>('');
  const [code,setCode]=useState('');
  const [error,setError]=useState('');
  const [notice,setNotice]=useState('');
@@ -23,12 +43,18 @@ function SignIn({onLogin}:{onLogin:()=>Promise<void>}){
    }
    if(screen==='register'){
     if(password!==confirmPassword)throw Error('Passwords do not match');
+    if(!role)throw Error('Choose an account role');
     const response=await signUp({username:username.trim(),password,options:{userAttributes:{email:username.trim()}}});
-    if(response.isSignUpComplete){switchTo('login');setNotice('Account created. Sign in to continue.');}
+    try{
+     localStorage.setItem(registrationRoleKey,JSON.stringify({email:username.trim(),role}));
+    }catch{
+     // The profile form still allows role selection when browser storage is unavailable.
+    }
+    if(response.isSignUpComplete){switchTo('login');setNotice('Account created. Sign in to complete registration.');}
     else {switchTo('confirm');setNotice('We sent a verification code to your email.');}
    }else if(screen==='confirm'){
     const response=await confirmSignUp({username:username.trim(),confirmationCode:code.trim()});
-    if(response.isSignUpComplete){switchTo('login');setNotice('Email confirmed. You can now sign in.');}
+    if(response.isSignUpComplete){switchTo('login');setNotice('Email confirmed. Sign in to complete registration.');}
     else throw Error('Confirmation is not complete. Please check your code.');
    }else if(screen==='forgot'){
     const response=await resetPassword({username:username.trim()});
@@ -40,18 +66,25 @@ function SignIn({onLogin}:{onLogin:()=>Promise<void>}){
     switchTo('login');setNotice('Password changed. Please sign in.');
    }else{
     const response=await signIn({username:username.trim(),password});
-    if(response.isSignedIn)await onLogin();
+    if(response.isSignedIn)await onLogin(readRegistrationRole(username.trim()));
     else if(response.nextStep.signInStep==='CONFIRM_SIGN_UP'){
      switchTo('confirm');setNotice('Please confirm your email before signing in.');
     }else throw Error('Additional authentication is required. Configure the Cognito challenge/hosted login flow for this user pool.');
    }
-  }catch(err){setError(err instanceof Error?err.message:String(err))}finally{setBusy(false)}
+  }catch(err){
+   if(!isDev&&err instanceof Error&&err.name==='UserAlreadyAuthenticatedException'){
+    onExistingSession();
+   }else{
+    setError(err instanceof Error?err.message:String(err));
+   }
+  }finally{setBusy(false)}
  }
  const title=isDev?'Local development sign-in':({login:'Sign in',register:'Create an account',confirm:'Verify your email',forgot:'Reset your password',reset:'Choose a new password'} as const)[screen];
  return <section className="card auth"><h2>{title}</h2>
-  <p className="muted">{isDev?'Development only: use a different test username in each browser. No password protection.':screen==='register'?'Use an email address you control. Student accounts should be created with parent or guardian permission.':'Each account has private exam history and can sign in on multiple devices.'}</p>
+  <p className="muted">{isDev?'Development only: use a different test username in each browser. No password protection.':screen==='register'?'Use an email address you control. Student accounts should be created with parent or guardian permission.':null}</p>
   <form onSubmit={submit}>
    <label>{isDev?'Development username':'Email'}<input type={isDev?'text':'email'} value={username} onChange={e=>setUsername(e.target.value)} autoComplete="username" required/></label>
+   {!isDev&&screen==='register'&&<RoleSelect role={role} onChange={setRole} disabled={busy}/>}
    {!isDev&&(screen==='login'||screen==='register'||screen==='reset')&&<label>Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete={screen==='login'?'current-password':'new-password'} required minLength={8}/></label>}
    {!isDev&&(screen==='register'||screen==='reset')&&<label>Confirm password<input type="password" value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} autoComplete="new-password" required minLength={8}/></label>}
    {!isDev&&(screen==='confirm'||screen==='reset')&&<label>Email verification code<input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" required/></label>}
@@ -66,27 +99,191 @@ function SignIn({onLogin}:{onLogin:()=>Promise<void>}){
   </div>}
  </section>
 }
-function Shell({name,logout,children}:{name:string;logout:()=>void;children:React.ReactNode}){
- return <><header className="header"><div><NavLink to="/" className="brand">EduPath</NavLink><p className="muted">NSW Selective High School preparation</p></div><div className="userbox"><span>{name}</span><button onClick={logout} className="secondary">Sign out</button></div></header><nav className="topnav"><NavLink to="/">Dashboard</NavLink><NavLink to="/results">My Results</NavLink></nav><main className="container">{children}</main></>
+const roleLabels={...registrationRoleOptions,ADMIN:'Administrator'} as const;
+
+function readRegistrationRole(email:string):RegistrationRole|undefined{
+ try{
+  const draft=JSON.parse(localStorage.getItem(registrationRoleKey)??'null');
+  if(draft?.email===email&&Object.hasOwn(registrationRoleOptions,draft.role))return draft.role;
+ }catch{}
 }
-function Dashboard(){const navigate=useNavigate();return <><h1>Daily practice dashboard</h1><p className="muted">Continue improving with personal exam history and server-side scoring.</p><section className="grid"><div className="card"><h2>Mathematical Reasoning</h2><p>35 questions · 40 minutes · five answer choices</p><button className="primary" onClick={()=>navigate('/math/FULL')}>Full Maths exam</button><button className="secondary" onClick={()=>navigate('/math/DAILY')}>Daily practice · 12</button><button className="secondary" onClick={()=>navigate('/math/REVISION')}>Personalised Revision #1 · 15</button></div><div className="card"><h2>Coming next</h2><p>Reading, Thinking Skills and Writing retain their original files inside <code>legacy-site/</code> for the next migration phase.</p><p className="muted">Their static pages are not connected to the new user database yet.</p></div></section></>}
+
+function RegisterProfile({initialRole,onRegistered}:{initialRole:RegistrationRole|'';onRegistered:(user:Account)=>void}){
+ const [displayName,setDisplayName]=useState('');
+ const [role,setRole]=useState<RegistrationRole|''>(initialRole);
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState('');
+
+ async function submit(e:React.FormEvent){
+  e.preventDefault();
+  setBusy(true);
+  setError('');
+  try{
+   const {user}=await request<{user:Account}>('/me/register','POST',{displayName,role});
+   onRegistered(user);
+  }catch(err){
+   setError(err instanceof Error?err.message:String(err));
+  }finally{
+   setBusy(false);
+  }
+ }
+
+ return <section className="card auth">
+  <h1>Complete your registration</h1>
+  <form onSubmit={submit}>
+   <label>Display name<input value={displayName} onChange={e=>setDisplayName(e.target.value)} autoComplete="name" maxLength={80} required disabled={busy}/></label>
+   <RoleSelect role={role} onChange={setRole} disabled={busy}/>
+   <button className="primary" disabled={busy}>{busy?'Saving…':'Complete registration'}</button>
+  </form>
+  {error&&<p className="error" role="alert">{error}</p>}
+ </section>
+}
+
+function Shell({user,logout,children}:{user:Account;logout:()=>void;children:React.ReactNode}){
+ const canPractice=user.role==='STUDENT'||user.role==='ADMIN';
+ return <><header className="header"><div><NavLink to="/" className="brand">EduPath</NavLink><p className="muted">NSW Selective High School preparation</p></div><div className="userbox">{user.role&&<span>{user.displayName} · {roleLabels[user.role]}</span>}<button onClick={logout} className="secondary">Sign out</button></div></header>{user.role&&<nav className="topnav"><NavLink to="/" end>{user.role==='PARENT'?'Linked students':user.role==='TEACHER'?'Classrooms':'Dashboard'}</NavLink>{canPractice&&<NavLink to="/results">My Results</NavLink>}{user.role==='STUDENT'&&<><NavLink to="/family">Parent Links</NavLink><NavLink to="/classrooms">Classrooms</NavLink><NavLink to="/tasks">My Tasks</NavLink></>}<NavLink to="/profile">My profile</NavLink></nav>}<main className="container">{children}</main></>
+}
+function Dashboard(){
+ const navigate=useNavigate();
+ const [practice,setPractice]=useState<{subject:Subject;count:number;minutes:number}[]>([]);
+ const [writingPrompts,setWritingPrompts]=useState(0);
+ const [error,setError]=useState('');
+ useEffect(()=>{
+  let active=true;
+  request<{tests:{subject:Subject;count:number;minutes:number}[];writingPrompts:number}>('/tests')
+   .then(({tests,writingPrompts})=>{if(active){setPractice(tests.filter(test=>test.subject!=='math'));setWritingPrompts(writingPrompts);}})
+   .catch(()=>{if(active)setError('Could not load additional practice subjects.');});
+  return ()=>{active=false;};
+ },[]);
+ return <><h1>Daily practice dashboard</h1><section className="grid">
+  <div className="card"><h2>Mathematical Reasoning</h2><p>35 questions &middot; 40 minutes &middot; five answer choices</p><button className="primary" onClick={()=>navigate('/math/FULL')}>Full Maths exam</button><button className="secondary" onClick={()=>navigate('/math/DAILY')}>Daily practice &middot; 12</button><button className="secondary" onClick={()=>navigate('/math/REVISION')}>Personalised Revision #1 &middot; 15</button></div>
+  {practice.map(({subject,count,minutes})=><div className="card" key={subject}><h2>{subjectLabels[subject]}</h2><p>{count} {subject==='reading'?'answer parts':'questions'} &middot; {minutes} minutes</p><button className="primary" onClick={()=>navigate('/'+subject+'/DAILY')}>Start {subjectLabels[subject]} practice</button></div>)}
+  {writingPrompts>0&&<div className="card"><h2>Writing</h2><p>{writingPrompts} {writingPrompts===1?'prompt':'prompts'}</p><button className="primary" onClick={()=>navigate('/writing')}>Open Writing practice</button></div>}
+ </section>{error&&<p className="error" role="alert">{error}</p>}</>
+}
 function format(sec:number){const s=Math.max(0,sec);return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}
 function useCountdown(deadline:string|undefined){const [now,setNow]=useState(Date.now());useEffect(()=>{if(!deadline)return;const id=window.setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(id)},[deadline]);return deadline?Math.max(0,Math.ceil((new Date(deadline).getTime()-now)/1000)):0}
-function Test({userId}:{userId:string}){const {mode}=useParams();const navigate=useNavigate();const chosenMode=(['FULL','DAILY','REVISION'].includes(mode||'')?mode:'FULL') as 'FULL'|'DAILY'|'REVISION';
+function Test({userId,subject}:{userId:string;subject:Subject}){const {mode,assignmentId}=useParams();const navigate=useNavigate();const chosenMode=(subject!=='math'?'DAILY':['FULL','DAILY','REVISION'].includes(mode||'')?mode:'FULL') as 'FULL'|'DAILY'|'REVISION';
  const [attempt,setAttempt]=useState<Attempt|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[index,setIndex]=useState(0),[flags,setFlags]=useState<string[]>([]),[saving,setSaving]=useState(false);
+ const storageKey=subject==='math'?`edupath_active_${userId}_${chosenMode}`:`edupath_active_${userId}_${subject}_${chosenMode}`;
  const pending=useRef<Promise<unknown>>(Promise.resolve());const remaining=useCountdown(attempt?.status==='IN_PROGRESS'?attempt.deadlineAt:undefined);
  const load=useCallback(async(id:string)=>{const a=await request<Attempt>(`/attempts/${id}`);setAttempt(a);return a},[]);
- useEffect(()=>{let cancelled=false;setAttempt(null);setIndex(0);setError('');const storageKey=`edupath_active_${userId}_${chosenMode}`;const oldKey=`ronald_active_${userId}_${chosenMode}`;const id=localStorage.getItem(storageKey)||localStorage.getItem(oldKey);if(id&&!localStorage.getItem(storageKey)){localStorage.setItem(storageKey,id);localStorage.removeItem(oldKey)}if(id)load(id).then(a=>{if(cancelled)return;if(a.status!=='IN_PROGRESS')localStorage.removeItem(`edupath_active_${userId}_${chosenMode}`)}).catch(()=>{if(!cancelled)localStorage.removeItem(`edupath_active_${userId}_${chosenMode}`)});return()=>{cancelled=true}},[chosenMode,load,userId]);
- async function start(){setError('');setBusy(true);try{const a=await request<Attempt>('/attempts','POST',{mode:chosenMode});setAttempt(a);localStorage.setItem(`edupath_active_${userId}_${chosenMode}`,a.id);setIndex(0)}catch(e){setError(String(e))}finally{setBusy(false)}}
- async function answer(q:Question,choice:number){if(!attempt||saving)return;setError('');setSaving(true);setAttempt(prev=>prev?{...prev,items:prev.items.map(i=>i.questionId===q.questionId?{...i,selectedIndex:choice}:i)}:prev);const p=pending.current.then(()=>request(`/attempts/${attempt.id}/answers`,'PATCH',{questionId:q.questionId,selectedIndex:choice}));pending.current=p.catch(()=>{});try{await p}catch(e){setError('Saving failed; refreshed server answer');await load(attempt.id)}finally{setSaving(false)}}
- async function submit(){if(!attempt||busy)return;setBusy(true);setError('');try{await pending.current;const a=await request<Attempt>(`/attempts/${attempt.id}/submit`,'POST');setAttempt(a);localStorage.removeItem(`edupath_active_${userId}_${chosenMode}`)}catch(e){setError(String(e))}finally{setBusy(false)}}
+ useEffect(()=>{
+  let cancelled=false;
+  setAttempt(null);setIndex(0);setError('');setFlags([]);
+  if(assignmentId)return;
+  const oldKey=`ronald_active_${userId}_${chosenMode}`;
+  const id=localStorage.getItem(storageKey)||(subject==='math'?localStorage.getItem(oldKey):null);
+  if(id){
+   request<Attempt>(`/attempts/${id}`).then(a=>{
+    if(cancelled)return;
+    setAttempt(a);
+    if(a.status==='IN_PROGRESS')localStorage.setItem(storageKey,id);
+    else localStorage.removeItem(storageKey);
+    if(subject==='math')localStorage.removeItem(oldKey);
+   }).catch(()=>{if(!cancelled)localStorage.removeItem(storageKey)});
+  }
+  return()=>{cancelled=true};
+ },[assignmentId,chosenMode,storageKey,subject,userId]);
+ async function start(){setError('');setBusy(true);try{const a=await request<Attempt>(assignmentId?'/assignments/'+encodeURIComponent(assignmentId)+'/start':'/attempts','POST',assignmentId?undefined:{mode:chosenMode,subject});setAttempt(a);if(!assignmentId)localStorage.setItem(storageKey,a.id);setIndex(0)}catch(e){setError(String(e))}finally{setBusy(false)}}
+ async function answer(q:Question,choice:number|null){if(!attempt||saving)return;setError('');setSaving(true);setAttempt(prev=>prev?{...prev,items:prev.items.map(i=>i.questionId===q.questionId?{...i,selectedIndex:choice}:i)}:prev);const p=pending.current.then(()=>request(`/attempts/${attempt.id}/answers`,'PATCH',{questionId:q.questionId,selectedIndex:choice}));pending.current=p.catch(()=>{});try{await p}catch(e){setError('Saving failed; refreshed server answer');await load(attempt.id)}finally{setSaving(false)}}
+ async function submit(){if(!attempt||busy)return;setBusy(true);setError('');try{await pending.current;const a=await request<Attempt>(`/attempts/${attempt.id}/submit`,'POST');setAttempt(a);if(!assignmentId)localStorage.removeItem(storageKey)}catch(e){setError(String(e))}finally{setBusy(false)}}
  // Server authoritative deadline: when local clock hits zero, request server review; server decides expiry.
  const didExpire=useRef('');useEffect(()=>{if(attempt?.status==='IN_PROGRESS'&&remaining===0&&didExpire.current!==attempt.id){didExpire.current=attempt.id;void submit()}},[remaining,attempt?.status,attempt?.id]);
- if(!attempt)return <div className="card"><h1>Maths · {chosenMode==='FULL'?'Full Paper':chosenMode==='DAILY'?'Daily Practice':'Personalised Revision #1'}</h1><p>{chosenMode==='FULL'?'35 questions · 40 minutes':chosenMode==='DAILY'?'12 questions · 18 minutes':'15 questions · 25 minutes'}</p><p className="muted">The original Maths bank was imported unchanged. Historical review labels are preserved but do not mean all items are independently verified.</p><button className="primary" disabled={busy} onClick={start}>{busy?'Preparing…':'Start / resume exam'}</button>{error&&<p className="error">{error}</p>}</div>;
- if(attempt.status!=='IN_PROGRESS')return <div className="card"><h1>Test results</h1><div className="score">{attempt.score} / {attempt.total}</div><p>{attempt.answered} answered · {attempt.status==='EXPIRED'?'Time expired':'Submitted'}</p><button className="secondary" onClick={()=>navigate('/results')}>My results</button><button className="secondary" onClick={()=>{setAttempt(null);setIndex(0)}}>Start another attempt</button><h2>Review answers</h2>{attempt.items.map((q,i)=><article key={q.questionId} className={'review '+(q.isCorrect?'right':'wrong')}><strong>{i+1}. {q.isCorrect?'Correct':'Incorrect'}</strong><p>{q.text}</p><p>Your answer: {q.selectedIndex===null?'Not answered':q.options[q.selectedIndex]}</p><p>Correct answer: {q.correctIndex===undefined?'Unavailable':q.options[q.correctIndex]}</p><p className="muted">{q.explanation}</p></article>)}</div>;
+ if(!attempt)return <div className="card"><h1>{subjectLabels[subject]} &middot; {chosenMode==='FULL'?'Full Paper':chosenMode==='DAILY'?'Practice':'Personalised Revision #1'}</h1>{subject==='math'&&<p>{chosenMode==='FULL'?'35 questions / 40 minutes':chosenMode==='DAILY'?'12 questions / 18 minutes':'15 questions / 25 minutes'}</p>}<button className="primary" disabled={busy} onClick={start}>{busy?'Preparing…':'Start / resume practice'}</button>{error&&<p className="error">{error}</p>}</div>;
+ if(attempt.status!=='IN_PROGRESS')return <div className="card"><h1>Test results</h1><div className="score">{attempt.score} / {attempt.total}</div><p>{attempt.answered} answered · {attempt.status==='EXPIRED'?'Time expired':'Submitted'}</p><button className="secondary" onClick={()=>navigate('/results')}>My results</button>{assignmentId?<button className="secondary" onClick={()=>navigate('/tasks')}>Back to My Tasks</button>:<button className="secondary" onClick={()=>{setAttempt(null);setIndex(0)}}>Start another attempt</button>}<h2>Review answers</h2><QuestionReview items={attempt.items}/></div>;
  const q=attempt.items[index];const selected=attempt.items.filter(x=>x.selectedIndex!==null).length;
- return <div className="card exam"><div className="examtop"><div><h1>Mathematical Reasoning</h1><span>Question {index+1} of {attempt.total} · {selected} answered</span></div><div className={'timer '+(remaining<120?'urgent':'')}>{format(remaining)}</div></div><div className="questionNav">{attempt.items.map((item,i)=><button key={item.questionId} className={`${i===index?'current':''} ${item.selectedIndex!==null?'answered':''} ${flags.includes(item.questionId)?'flagged':''}`} onClick={()=>setIndex(i)}>{i+1}</button>)}</div><div className="question"><p className="prompt">{q.text}</p>{q.options.map((option,i)=><label className={'choice '+(q.selectedIndex===i?'chosen':'')} key={i}><input type="radio" name={`q-${q.questionId}`} checked={q.selectedIndex===i} disabled={saving||busy||remaining===0} onChange={()=>void answer(q,i)}/><span><strong>{String.fromCharCode(65+i)}.</strong> {option}</span></label>)}</div><p className="muted">{saving?'Saving answer to server…':'Your selected answer is saved on the server.'}</p><div className="examactions"><button className="secondary" disabled={index===0} onClick={()=>setIndex(i=>i-1)}>Previous</button><button className="secondary" onClick={()=>setFlags(old=>old.includes(q.questionId)?old.filter(x=>x!==q.questionId):[...old,q.questionId])}>{flags.includes(q.questionId)?'Unflag':'Flag'} question</button><button className="secondary" disabled={index===attempt.items.length-1} onClick={()=>setIndex(i=>i+1)}>Next</button><button className="primary" disabled={busy||saving} onClick={()=>{if(window.confirm(`Submit now? ${attempt.total-selected} unanswered.`))void submit()}}>{busy?'Submitting…':'Submit test'}</button></div>{error&&<p className="error" role="alert">{error}</p>}</div>
+ return <div className="card exam"><div className="examtop"><div><h1>{subjectLabels[subject]}</h1><span>Question {index+1} of {attempt.total} · {selected} answered</span></div><div className={'timer '+(remaining<120?'urgent':'')}>{format(remaining)}</div></div><div className="questionNav">{attempt.items.map((item,i)=><button key={item.questionId} className={`${i===index?'current':''} ${item.selectedIndex!==null?'answered':''} ${flags.includes(item.questionId)?'flagged':''}`} onClick={()=>setIndex(i)}>{i+1}</button>)}</div><div className="question">{q.readingGroup&&<Passages group={q.readingGroup}/>}<p className="prompt">{questionText(q.text)}</p>{q.inputType==='dropdown'?<label>Answer <select value={q.selectedIndex??''} disabled={saving||busy||remaining===0} onChange={event=>void answer(q,event.target.value===''?null:Number(event.target.value))}><option value="">Choose an answer</option>{q.options.map((option,i)=><option key={i} value={i}>{questionText(option)}</option>)}</select></label>:q.options.map((option,i)=><label className={'choice '+(q.selectedIndex===i?'chosen':'')} key={i}><input type="radio" name={`q-${q.questionId}`} checked={q.selectedIndex===i} disabled={saving||busy||remaining===0} onChange={()=>void answer(q,i)}/><span><strong>{String.fromCharCode(65+i)}.</strong> {questionText(option)}</span></label>)}</div><p className="muted">{saving?'Saving answer to server…':'Your selected answer is saved on the server.'}</p><div className="examactions"><button className="secondary" disabled={index===0} onClick={()=>setIndex(i=>i-1)}>Previous</button><button className="secondary" onClick={()=>setFlags(old=>old.includes(q.questionId)?old.filter(x=>x!==q.questionId):[...old,q.questionId])}>{flags.includes(q.questionId)?'Unflag':'Flag'} question</button><button className="secondary" disabled={index===attempt.items.length-1} onClick={()=>setIndex(i=>i+1)}>Next</button><button className="primary" disabled={busy||saving} onClick={()=>{if(window.confirm(`Submit now? ${attempt.total-selected} unanswered.`))void submit()}}>{busy?'Submitting…':'Submit test'}</button></div>{error&&<p className="error" role="alert">{error}</p>}</div>
 }
-function Results(){const [items,setItems]=useState<Result[]>([]),[error,setError]=useState('');const navigate=useNavigate();useEffect(()=>{request<{results:Result[]}>('/me/results').then(d=>setItems(d.results)).catch(e=>setError(String(e)))},[]);return <section className="card"><h1>My exam history</h1><p className="muted">Personal results are fetched from PostgreSQL through the authenticated API.</p>{error&&<p className="error">{error}</p>}{!items.length&&!error&&<p>No completed exams yet.</p>}<div className="history">{items.map(a=><button className="historyrow" key={a.id} onClick={()=>navigate(`/review/${a.id}`)}><strong>Maths · {a.mode}</strong><span>{a.score}/{a.total} · {new Date(a.submittedAt).toLocaleDateString('en-AU')}</span></button>)}</div></section>}
-function Review(){const {id}=useParams();const [a,setA]=useState<Attempt|null>(null);const[error,setError]=useState('');useEffect(()=>{if(id)request<Attempt>(`/attempts/${id}`).then(setA).catch(e=>setError(String(e)))},[id]);return <div className="card">{error&&<p className="error">{error}</p>}{a?<><h1>Maths · {a.mode} review</h1><div className="score">{a.score} / {a.total}</div>{a.items.map((q,i)=><article className={'review '+(q.isCorrect?'right':'wrong')} key={q.questionId}><strong>{i+1}. {q.isCorrect?'Correct':'Incorrect'}</strong><p>{q.text}</p><p>Your answer: {q.selectedIndex===null?'Not answered':q.options[q.selectedIndex]}</p><p>Correct answer: {q.correctIndex===undefined?'—':q.options[q.correctIndex]}</p><p className="muted">{q.explanation}</p></article>)}</>:!error?<p>Loading…</p>:null}</div>}
-export default function App(){const[logged,setLogged]=useState(false),[loading,setLoading]=useState(true),[name,setName]=useState(''),[userId,setUserId]=useState('');useEffect(()=>{(async()=>{try{if(!isDev){await getCurrentUser();const d=await request<{user:{id:string;displayName:string}}>('/me');setName(d.user.displayName);setUserId(d.user.id);setLogged(true)}}catch{}finally{setLoading(false)}})()},[]);async function onLogin(){const d=await request<{user:{id:string;displayName:string}}>('/me');setName(d.user.displayName);setUserId(d.user.id);setLogged(true)}async function logout(){if(!isDev)await signOut();setLogged(false);setUserId('');setName('')}if(loading)return <main className="container"><p>Loading…</p></main>;if(!logged)return <main className="container"><h1>EduPath</h1><SignIn onLogin={onLogin}/></main>;return <Shell name={name} logout={()=>void logout()}><Routes><Route path="/" element={<Dashboard/>}/><Route path="/math/:mode" element={<Test key={userId} userId={userId}/>}/><Route path="/results" element={<Results/>}/><Route path="/review/:id" element={<Review/>}/><Route path="*" element={<Dashboard/>}/></Routes></Shell>}
+function AssignedTest({userId}:{userId:string}){
+ const {subject,assignmentId}=useParams();
+ if(subject!=='math'&&subject!=='thinking'&&subject!=='reading')return <MyTasks/>;
+ return <Test key={userId+'-'+assignmentId} userId={userId} subject={subject}/>;
+}
+function Results(){const [items,setItems]=useState<Result[]>([]),[error,setError]=useState('');const navigate=useNavigate();useEffect(()=>{request<{results:Result[]}>('/me/results').then(d=>setItems(d.results)).catch(e=>setError(String(e)))},[]);return <section className="card"><h1>My exam history</h1><p className="muted">Personal results are fetched from PostgreSQL through the authenticated API.</p>{error&&<p className="error">{error}</p>}{!items.length&&!error&&<p>No completed exams yet.</p>}<div className="history">{items.map(a=><button className="historyrow" key={a.id} onClick={()=>navigate(`/review/${a.id}`)}><strong>{subjectLabels[a.subject]} &middot; {a.subject==='math'?a.mode:'Practice'}</strong><span>{a.score}/{a.total} · {new Date(a.submittedAt).toLocaleDateString('en-AU')}</span></button>)}</div></section>}
+function Review(){const {id}=useParams();const [a,setA]=useState<Attempt|null>(null);const[error,setError]=useState('');useEffect(()=>{if(id)request<Attempt>(`/attempts/${id}`).then(setA).catch(e=>setError(String(e)))},[id]);return <div className="card">{error&&<p className="error">{error}</p>}{a?<><h1>{subjectLabels[a.subject]} &middot; {a.subject==='math'?a.mode:'Practice'} review</h1><div className="score">{a.score} / {a.total}</div><QuestionReview items={a.items}/></>:!error?<p>Loading…</p>:null}</div>}
+export default function App(){
+ const [user,setUser]=useState<Account|null>(null);
+ const [initialRole,setInitialRole]=useState<RegistrationRole|''>('');
+ const [loading,setLoading]=useState(true);
+ const [sessionMessage,setSessionMessage]=useState('');
+
+ const loadAccount=useCallback(async(role?:RegistrationRole)=>{
+  const {user}=await request<{user:Account}>('/me');
+  setInitialRole(role??'');
+  setUser(user);
+ },[]);
+
+ const resumeAccount=useCallback(async(role?:RegistrationRole)=>{
+  try{
+   await loadAccount(role);
+   setSessionMessage('');
+  }catch{
+   setSessionMessage('You are signed in, but EduPath could not load your account. Try again or sign out.');
+  }
+ },[loadAccount]);
+
+ const restoreSession=useCallback(async()=>{
+  setLoading(true);
+  try{
+   if(!isDev){
+    const current=await getCurrentUser();
+    await resumeAccount(readRegistrationRole(current.signInDetails?.loginId??''));
+   }
+  }catch(err){
+   if(err instanceof Error&&err.name==='UserUnAuthenticatedException'){
+    setSessionMessage('');
+   }else{
+    setSessionMessage('EduPath could not check your sign-in session. Try again or sign out.');
+   }
+  }finally{
+   setLoading(false);
+  }
+ },[resumeAccount]);
+
+ useEffect(()=>{void restoreSession()},[restoreSession]);
+
+ async function logout(){
+  try{
+   if(!isDev)await signOut();
+   setUser(null);
+   setSessionMessage('');
+  }catch{
+   setSessionMessage('EduPath could not sign you out. Please try again.');
+  }
+ }
+
+ if(loading)return <main className="container"><p>Loading…</p></main>;
+ if(!user)return <main className="container"><h1>EduPath</h1>
+  {sessionMessage?<section className="card auth">
+   <h2>Sign-in session</h2>
+   <p role="alert">{sessionMessage}</p>
+   <button className="primary" onClick={()=>void restoreSession()}>Try again</button>
+   <button className="secondary" onClick={()=>void logout()}>Sign out</button>
+  </section>:<SignIn onLogin={isDev?loadAccount:resumeAccount} onExistingSession={()=>setSessionMessage('An account is already signed in. Continue with that account or sign out to switch accounts.')}/>}
+ </main>;
+
+ return <Shell user={user} logout={()=>void logout()}>
+  {sessionMessage&&<p className="error" role="alert">{sessionMessage}</p>}
+  {user.role===null?<RegisterProfile key={user.id} initialRole={initialRole} onRegistered={registered=>setUser(current=>current?.id===registered.id?registered:current)}/>
+   :<Routes>
+    <Route path="/profile" element={<Profile key={user.id} user={user} onSaved={updated=>setUser(current=>current?.id===updated.id?updated:current)}/>}/>
+    {user.role==='PARENT'?<Route path="*" element={<Family key={user.id} role="PARENT"/>}/>
+    :user.role==='TEACHER'?<Route path="*" element={<Classrooms key={user.id} role="TEACHER"/>}/>
+    :<>
+    <Route path="/" element={<Dashboard/>}/>
+    <Route path="/math/:mode" element={<Test key={user.id+'-math'} userId={user.id} subject="math"/>}/>
+    <Route path="/thinking/DAILY" element={<Test key={user.id+'-thinking'} userId={user.id} subject="thinking"/>}/>
+    <Route path="/reading/DAILY" element={<Test key={user.id+'-reading'} userId={user.id} subject="reading"/>}/>
+    {user.role==='STUDENT'&&<Route path="/tasks" element={<MyTasks key={user.id}/>}/>}
+    {user.role==='STUDENT'&&<Route path="/tasks/:assignmentId/:subject/:mode" element={<AssignedTest userId={user.id}/>}/>}
+    <Route path="/writing" element={<Writing key={user.id}/>}/>
+    <Route path="/results" element={<Results/>}/>
+    {user.role==='STUDENT'&&<Route path="/family" element={<Family key={user.id} role="STUDENT"/>}/>}
+    {user.role==='STUDENT'&&<Route path="/classrooms" element={<Classrooms key={user.id} role="STUDENT"/>}/>}
+    <Route path="/review/:id" element={<Review/>}/>
+    <Route path="*" element={<Dashboard/>}/>
+    </>}
+   </Routes>}
+ </Shell>
+}
