@@ -14,3 +14,9 @@
 .paperBar {position:sticky;bottom:0;z-index:2;box-shadow:0 -3px 14px #102c4914}
 .paperBar:empty {display:none}
 .papers :focus {scroll-margin-bottom:160px}
+
+.pdfCompare {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start}
+.pdfCompare .original {position:sticky;top:1rem;max-height:80vh;overflow:auto}
+.pdfCompare img {width:100%}
+.pdfCompare fieldset {min-width:0}
+@media(max-width:800px){.pdfCompare {grid-template-columns:100%}.pdfCompare .original {max-height:40vh;top:0;z-index:1;background:white}}

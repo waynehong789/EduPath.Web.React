@@ -1,4 +1,5 @@
 import {useCallback,useEffect,useState} from 'react';
+import {UploadPdf,Original,Source,type PdfInfo,type Origin} from './PdfPaper';
 import {GeneratePaper,JobProgress} from './GeneratePaper';
 import {Link,useNavigate,useParams} from 'react-router-dom';
 import {request,subjectLabels,type Subject} from './api';
@@ -7,9 +8,9 @@ import './papers.css';
 
 const base='/teacher/papers';
 type Meta={title:string;subject:Subject;durationMinutes:number|null;yearLevel:number|null};
-type Item={id?:string;text:string;options:string[];correctIndex:number|null;explanation:string;approved?:boolean};
+type Item={pdf?:Origin;answerSource?:string;id?:string;text:string;options:string[];correctIndex:number|null;explanation:string;approved?:boolean};
 type Summary=Meta&{id:string;status:string;revision:number;sourceType:string};
-type Paper=Summary&{jobId?:string;passage:string;questions:Item[]};
+type Paper=Summary&{jobId?:string;pdf?:PdfInfo;passage:string;questions:Item[]};
 type Listing={papers:(Summary&{_count:{items:number}})[];total:number};
 type Preview=Meta&{passage:string;questions:Pick<Item,'text'|'options'>[]};
 const subjects=Object.entries(subjectLabels).map(([k,v])=><option key={k} value={k}>{v}</option>);
@@ -71,7 +72,9 @@ function Editor({id}:{id:string}){
  const [error,report]=useState('');
  const [busy,lock]=useState(!creating);
  const [ai,setAI]=useState(false);
- const readonly=p.status==='ARCHIVED'||p.status==='PROCESSING'||!['MANUAL','AI'].includes(p.sourceType);
+ const [upload,setUpload]=useState(false);
+ const [page,go]=useState<number>();
+ const readonly=p.status==='ARCHIVED'||p.status==='PROCESSING'||!['MANUAL','AI','PDF'].includes(p.sourceType);
  const refresh=useCallback(async()=>{set(await request<Paper>(path))},[path]);
  useEffect(()=>{
   if(creating)return;
@@ -107,7 +110,7 @@ function Editor({id}:{id:string}){
    const meta={title,subject,durationMinutes,yearLevel};
    const result=creating?await request<Paper>(base,'POST',meta):
     action==='save'?await request<Paper>(path,'PATCH',{...meta,passage,revision,removedIds:removed,
-     questions:p.questions.map(({approved,...item})=>item)}):
+     questions:p.questions.map(({approved,pdf,answerSource,...item})=>item)}):
     await request<Paper>(path+'/'+action,'POST',{revision});
    mark(false);remove([]);
    if(result.id!==id)navigate('/papers/'+result.id);
@@ -128,9 +131,9 @@ function Editor({id}:{id:string}){
    <Link to="/papers" onClick={e=>{if(dirty&&!confirm('Discard unsaved edits?'))e.preventDefault()}}>My Papers</Link>
    <h1>{creating?'Create Paper':p.title}</h1>
    {creating?<div className="paperRow">
-    <button aria-pressed={!ai} className={!ai?'primary':''} onClick={()=>setAI(false)}>Manual entry</button>
-    <button aria-pressed={ai} className={ai?'primary':''} onClick={()=>setAI(true)}>Generate with AI</button>
-    <button disabled>PDF import (coming soon)</button>
+    <button aria-pressed={!ai&&!upload} className={!ai&&!upload?'primary':''} onClick={()=>{setAI(false);setUpload(false)}}>Manual entry</button>
+    <button aria-pressed={ai} className={ai?'primary':''} onClick={()=>{setAI(true);setUpload(false)}}>Generate with AI</button>
+    <button aria-pressed={upload} className={upload?'primary':''} onClick={()=>{setAI(false);setUpload(true)}}>Upload PDF</button>
    </div>:
     <p role="status">{dirty?'Unsaved changes':p.status.replace('_',' ')+' · Version '+p.revision} · {reviewed}/{p.questions.length} reviewed</p>}
    <fieldset disabled={readonly} className="paperRow">
@@ -139,15 +142,26 @@ function Editor({id}:{id:string}){
     <label>Year (optional)<input type="number" min="1" max="12" value={p.yearLevel??''} onChange={e=>edit({yearLevel:e.target.value?Number(e.target.value):null})}/></label>
     {!(creating&&ai)&&<label>Minutes<input type="number" min="1" max="600" value={p.durationMinutes??''} onChange={e=>edit({durationMinutes:e.target.value?Number(e.target.value):null})}/></label>}
    </fieldset>
+    {creating&&upload&&<UploadPdf meta={{title:p.title,subject:p.subject,yearLevel:p.yearLevel,durationMinutes:p.durationMinutes}}/>}
    {creating&&ai&&<GeneratePaper subject={p.subject} title={p.title} yearLevel={p.yearLevel}/>}
    {p.jobId&&p.status!=='ARCHIVED'&&<JobProgress key={p.jobId} id={p.jobId} revision={p.revision} disabled={dirty||busy} refresh={refresh}/>}
    {!creating&&p.subject==='reading'&&<label>Shared reading passage<textarea rows={6} disabled={readonly} value={p.passage} onChange={e=>edit({passage:e.target.value})}/></label>}
    {!creating&&<div className="paperRow">
     <button disabled={dirty} onClick={()=>run('preview')}>Student preview</button>
-    <button disabled={dirty||p.status==='PROCESSING'||p.sourceType==='PDF'} onClick={()=>run('duplicate')}>Duplicate</button>
+    <button disabled={dirty||p.status==='PROCESSING'||!!p.pdf&&!p.pdf.checked} onClick={()=>run('duplicate')}>Duplicate</button>
     {!readonly&&<button disabled={dirty} onClick={()=>confirm('Archive this paper? It will become read-only.')&&run('archive')}>Archive</button>}
    </div>}
   </div>
+  {p.pdf&&<div className="card">
+   <h2>Check against the original</h2>
+   {p.pdf.useAI!==undefined&&<p>{p.pdf.useAI?'AI assistance requested':'Local extraction only. Add missing answers and explanations manually.'}</p>}
+   {p.pdf.issues.map((s,i)=><p key={i}>{s}</p>)}
+   {p.pdf.checked?<p>Source checked</p>:<><p>Retry before editing. Check all pages, restore missing content, remove any answers from question text and resolve conflicts. Save corrections before confirming.</p>
+    <button disabled={!p.pdf.available||dirty||readonly} onClick={()=>run('confirm-source')}>I checked every page and resolved all issues</button></>}
+  </div>}
+  <div className={p.pdf?'pdfCompare':''}>
+  {p.pdf&&<Original pdf={p.pdf} page={page??p.pdf.start} go={go}/>}
+  <div>
   {p.questions.map((q,i)=><fieldset className="card" disabled={readonly} key={q.id??i}>
    <div className="paperRow"><h2>Question {i+1}</h2>
     <button disabled={!i} onClick={()=>move(i,-1)}>Move up</button>
@@ -157,6 +171,7 @@ function Editor({id}:{id:string}){
      edit({questions:p.questions.filter((_,j)=>j!==i)});
     }}>Remove</button>
    </div>
+   {q.pdf&&<><Source origin={q.pdf} go={go}/><small>{q.answerSource||'Answer unresolved'}</small></>}
    <label>Question text<textarea value={q.text} onChange={e=>update(i,{text:e.target.value})}/></label>
    <p>Choose the correct answer after checking all options.</p>
    {q.options.map((option,j)=><div className="optionRow" key={j}>
@@ -169,9 +184,10 @@ function Editor({id}:{id:string}){
    {p.sourceType==='AI'&&q.id&&<button disabled={dirty} onClick={()=>{
     if(confirm('Generate a replacement for question '+(i+1)+'? The paper will need approval again.'))void run('questions/'+q.id+'/regenerate');
    }}>Regenerate question {i+1}</button>}
-   <button disabled={dirty||q.approved||q.correctIndex===null||!q.explanation.trim()} onClick={()=>run('questions/'+q.id+'/approve')}>{q.approved?'Reviewed':'Approve question '+(i+1)}</button>
+   <button disabled={dirty||!!p.pdf&&!p.pdf.checked||q.approved||q.correctIndex===null||!q.explanation.trim()} onClick={()=>run('questions/'+q.id+'/approve')}>{q.approved?'Reviewed':'Approve question '+(i+1)}</button>
   </fieldset>)}
-  {!(creating&&ai)&&<div className="card paperBar">
+  </div></div>
+  {!(creating&&(ai||upload))&&<div className="card paperBar">
    {error&&<p className="error" role="alert">{error}</p>}
    {!readonly&&<div className="paperRow">
     {!creating&&<button onClick={()=>edit({questions:[...p.questions,{text:'',options:['',''],correctIndex:null,explanation:''}]})}>Add question</button>}
