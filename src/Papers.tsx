@@ -1,4 +1,5 @@
-import {useEffect,useState} from 'react';
+import {useCallback,useEffect,useState} from 'react';
+import {GeneratePaper,JobProgress} from './GeneratePaper';
 import {Link,useNavigate,useParams} from 'react-router-dom';
 import {request,subjectLabels,type Subject} from './api';
 import {Passages,ChoiceList} from './QuestionReview';
@@ -8,7 +9,7 @@ const base='/teacher/papers';
 type Meta={title:string;subject:Subject;durationMinutes:number|null;yearLevel:number|null};
 type Item={id?:string;text:string;options:string[];correctIndex:number|null;explanation:string;approved?:boolean};
 type Summary=Meta&{id:string;status:string;revision:number;sourceType:string};
-type Paper=Summary&{passage:string;questions:Item[]};
+type Paper=Summary&{jobId?:string;passage:string;questions:Item[]};
 type Listing={papers:(Summary&{_count:{items:number}})[];total:number};
 type Preview=Meta&{passage:string;questions:Pick<Item,'text'|'options'>[]};
 const subjects=Object.entries(subjectLabels).map(([k,v])=><option key={k} value={k}>{v}</option>);
@@ -69,7 +70,9 @@ function Editor({id}:{id:string}){
  const [dirty,mark]=useState(false);
  const [error,report]=useState('');
  const [busy,lock]=useState(!creating);
- const readonly=p.status==='ARCHIVED'||p.sourceType!=='MANUAL';
+ const [ai,setAI]=useState(false);
+ const readonly=p.status==='ARCHIVED'||p.status==='PROCESSING'||!['MANUAL','AI'].includes(p.sourceType);
+ const refresh=useCallback(async()=>{set(await request<Paper>(path))},[path]);
  useEffect(()=>{
   if(creating)return;
   let active=true;
@@ -95,6 +98,10 @@ function Editor({id}:{id:string}){
  async function run(action:string){
   lock(true);report('');
   try{
+   if(action.endsWith('/regenerate')){
+    await request(path+'/'+action,'POST',{revision:p.revision});
+    await refresh();return;
+   }
    if(action==='preview'){show(await request<Preview>(path+'/preview'));return}
    const {title,subject,durationMinutes,yearLevel,revision,passage}=p;
    const meta={title,subject,durationMinutes,yearLevel};
@@ -120,18 +127,24 @@ function Editor({id}:{id:string}){
   <div className="card">
    <Link to="/papers" onClick={e=>{if(dirty&&!confirm('Discard unsaved edits?'))e.preventDefault()}}>My Papers</Link>
    <h1>{creating?'Create Paper':p.title}</h1>
-   {creating?<p>Manual entry · PDF import and AI generation are not available yet.</p>:
+   {creating?<div className="paperRow">
+    <button aria-pressed={!ai} className={!ai?'primary':''} onClick={()=>setAI(false)}>Manual entry</button>
+    <button aria-pressed={ai} className={ai?'primary':''} onClick={()=>setAI(true)}>Generate with AI</button>
+    <button disabled>PDF import (coming soon)</button>
+   </div>:
     <p role="status">{dirty?'Unsaved changes':p.status.replace('_',' ')+' · Version '+p.revision} · {reviewed}/{p.questions.length} reviewed</p>}
    <fieldset disabled={readonly} className="paperRow">
     <label>Title<input maxLength={100} value={p.title} onChange={e=>edit({title:e.target.value})}/></label>
     <label>Subject<select value={p.subject} onChange={e=>edit({subject:e.target.value as Subject})}>{subjects}</select></label>
     <label>Year (optional)<input type="number" min="1" max="12" value={p.yearLevel??''} onChange={e=>edit({yearLevel:e.target.value?Number(e.target.value):null})}/></label>
-    <label>Minutes<input type="number" min="1" max="600" value={p.durationMinutes??''} onChange={e=>edit({durationMinutes:e.target.value?Number(e.target.value):null})}/></label>
+    {!(creating&&ai)&&<label>Minutes<input type="number" min="1" max="600" value={p.durationMinutes??''} onChange={e=>edit({durationMinutes:e.target.value?Number(e.target.value):null})}/></label>}
    </fieldset>
+   {creating&&ai&&<GeneratePaper subject={p.subject} title={p.title} yearLevel={p.yearLevel}/>}
+   {p.jobId&&p.status!=='ARCHIVED'&&<JobProgress key={p.jobId} id={p.jobId} revision={p.revision} disabled={dirty||busy} refresh={refresh}/>}
    {!creating&&p.subject==='reading'&&<label>Shared reading passage<textarea rows={6} disabled={readonly} value={p.passage} onChange={e=>edit({passage:e.target.value})}/></label>}
    {!creating&&<div className="paperRow">
     <button disabled={dirty} onClick={()=>run('preview')}>Student preview</button>
-    <button disabled={dirty||p.sourceType!=='MANUAL'} onClick={()=>run('duplicate')}>Duplicate</button>
+    <button disabled={dirty||p.status==='PROCESSING'||p.sourceType==='PDF'} onClick={()=>run('duplicate')}>Duplicate</button>
     {!readonly&&<button disabled={dirty} onClick={()=>confirm('Archive this paper? It will become read-only.')&&run('archive')}>Archive</button>}
    </div>}
   </div>
@@ -153,15 +166,18 @@ function Editor({id}:{id:string}){
    </div>)}
    <button disabled={q.options.length>=8} onClick={()=>update(i,{options:[...q.options,'']})}>Add option</button>
    <label>Explanation<textarea value={q.explanation} onChange={e=>update(i,{explanation:e.target.value})}/></label>
+   {p.sourceType==='AI'&&q.id&&<button disabled={dirty} onClick={()=>{
+    if(confirm('Generate a replacement for question '+(i+1)+'? The paper will need approval again.'))void run('questions/'+q.id+'/regenerate');
+   }}>Regenerate question {i+1}</button>}
    <button disabled={dirty||q.approved||q.correctIndex===null||!q.explanation.trim()} onClick={()=>run('questions/'+q.id+'/approve')}>{q.approved?'Reviewed':'Approve question '+(i+1)}</button>
   </fieldset>)}
-  <div className="card paperBar">
+  {!(creating&&ai)&&<div className="card paperBar">
    {error&&<p className="error" role="alert">{error}</p>}
    {!readonly&&<div className="paperRow">
     {!creating&&<button onClick={()=>edit({questions:[...p.questions,{text:'',options:['',''],correctIndex:null,explanation:''}]})}>Add question</button>}
     <button className="primary" disabled={!p.title.trim()||!dirty} onClick={()=>run('save')}>{creating?'Create draft':'Save draft'}</button>
     {!creating&&<button disabled={dirty||!reviewed||reviewed!==p.questions.length||p.status==='READY'} onClick={()=>run('approve')}>Approve paper</button>}
    </div>}
-  </div>
+  </div>}
  </fieldset>;
 }
