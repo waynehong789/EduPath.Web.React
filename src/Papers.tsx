@@ -2,7 +2,7 @@ import {useCallback,useEffect,useState} from 'react';
 import {UploadPdf,Original,Source,type PdfInfo,type Origin} from './PdfPaper';
 import {GeneratePaper,JobProgress} from './GeneratePaper';
 import {Link,useNavigate,useParams} from 'react-router-dom';
-import {request,subjectLabels,type Subject} from './api';
+import {request,subjectLabels,type Subject,type ReadingGroup} from './api';
 import {Passages,ChoiceList} from './QuestionReview';
 import './papers.css';
 
@@ -12,7 +12,7 @@ type Item={pdf?:Origin;answerSource?:string;id?:string;text:string;options:strin
 type Summary=Meta&{id:string;status:string;revision:number;sourceType:string};
 type Paper=Summary&{jobId?:string;pdf?:PdfInfo;passage:string;questions:Item[]};
 type Listing={papers:(Summary&{_count:{items:number}})[];total:number};
-type Preview=Meta&{passage:string;questions:Pick<Item,'text'|'options'>[]};
+type Preview=Meta&{contentVersion:number;readingGroup?:ReadingGroup;passage:string;questions:(Pick<Item,'text'|'options'>&{questionId?:string})[]};
 const subjects=Object.entries(subjectLabels).map(([k,v])=><option key={k} value={k}>{v}</option>);
 const empty:Meta={title:'',subject:'math',durationMinutes:30,yearLevel:null};
 
@@ -66,6 +66,7 @@ function Editor({id}:{id:string}){
  const path=base+'/'+id;
  const navigate=useNavigate();
  const [p,set]=useState<Paper>({...empty,id,revision:0,status:'DRAFT',sourceType:'MANUAL',questions:[],passage:''});
+ const [figure,setFigure]=useState('');
  const [preview,show]=useState<Preview>();
  const [removed,remove]=useState<string[]>([]);
  const [dirty,mark]=useState(false);
@@ -121,9 +122,9 @@ function Editor({id}:{id:string}){
  if(preview)return <div className="card">
   <button className="secondary" onClick={()=>show(undefined)}>Back to paper</button>
   <h1>{preview.title}</h1><p>Student preview · Answers are not saved</p>
-  {preview.passage&&<Passages group={{id,title:'Reading passage',passages:[{label:'',text:preview.passage}]}}/>}
+  {preview.passage&&<Passages context={{...preview.questions[0],contentVersion:preview.contentVersion}} group={preview.readingGroup??{id,title:'Reading passage',passages:[{label:'',text:preview.passage}]}}/>}
   {preview.questions.map((q,i)=><article key={i}><h2>Question {i+1}</h2>
-   <ChoiceList text={q.text} options={q.options} name={'preview'+i}/></article>)}
+   <ChoiceList context={{...q,contentVersion:preview.contentVersion}} text={q.text} options={q.options} name={'preview'+i}/></article>)}
  </div>;
  const reviewed=p.questions.filter(q=>q.approved).length;
  return <fieldset className="paperShell" disabled={busy}>
@@ -162,6 +163,29 @@ function Editor({id}:{id:string}){
   <div className={p.pdf?'pdfCompare':''}>
   {p.pdf&&<Original pdf={p.pdf} page={page??p.pdf.start} go={go}/>}
   <div>
+  {!creating&&!readonly&&<details className="card">
+   <summary>Formulas, tables and figures</summary>
+   <p>Use <code>{String.raw`\(\frac{1}{2}\)`}</code> inline or <code>{String.raw`\[\sqrt{9}\]`}</code> on its own line.
+    For tables, enter one row per line, starting with headings, e.g. | Day | Total |.
+    Paste reading pages in order with a blank line between pages.</p>
+   <p>Upload a cropped PNG (up to 2 MB). Only include student material. Check for answers, annotations and personal details first.</p>
+   <label>Student figure<input type="file" accept="image/png" onChange={async e=>{
+    const file=e.target.files?.[0];e.target.value='';
+    if(!file)return;
+    setFigure('');
+    if(file.type!=='image/png'){report('Choose a PNG file.');return}
+    const alt=window.prompt('Describe this figure for students');
+    if(!alt?.trim()||/[\]\r\n]/.test(alt)||alt.length>200){report('Enter a description of 1?200 characters without closing brackets.');return}
+    lock(true);
+    try{
+     const {id}=await request<{id:string}>('/figures','POST',file);
+     setFigure('!['+alt.trim()+'](asset:'+id+')');
+    }catch{report('Upload failed. Choose a valid PNG up to 2 MB and 8 megapixels.')}
+    finally{lock(false)}
+   }}/></label>
+   {figure&&<label>Copy into the question, an option or the shared passage, then save and preview.
+    <input readOnly onFocus={e=>e.target.select()} value={figure}/></label>}
+  </details>}
   {p.questions.map((q,i)=><fieldset className="card" disabled={readonly} key={q.id??i}>
    <div className="paperRow"><h2>Question {i+1}</h2>
     <button disabled={!i} onClick={()=>move(i,-1)}>Move up</button>
