@@ -1,0 +1,16 @@
+.papers {overflow-wrap:anywhere}
+.papers fieldset {min-width:0;margin-inline:0}
+.papers .paperShell,.papers fieldset.paperRow {border:0;padding:0}
+.papers .card {margin-bottom:16px}
+.paperRow,.optionRow {display:flex;align-items:center;gap:12px;margin:12px 0}
+.paperRow {flex-wrap:wrap}
+.paperEntry {border-top:1px solid #dbe5ee;padding:16px 0}
+.paperRow label,.paperEntry a {flex:1 1 150px}
+.papers input:not([type=radio]),.papers select,.papers textarea {display:block;width:100%;min-width:0;padding:10px;border:1px solid #97aabf;border-radius:6px;background:white;font:inherit;color:inherit}
+.papers textarea {resize:vertical;margin:6px 0 16px}
+.optionRow input[type=radio] {width:20px;height:20px;flex-shrink:0}
+.papers button:not(.primary) {padding:8px 12px;border-radius:6px;background:#edf4fc;color:#204676;border:1px solid #bdcfe2}
+.papers button:disabled {opacity:.55;cursor:default}
+.paperBar {position:sticky;bottom:0;z-index:2;box-shadow:0 -3px 14px #102c4914}
+.paperBar:empty {display:none}
+.papers :focus {scroll-margin-bottom:160px}

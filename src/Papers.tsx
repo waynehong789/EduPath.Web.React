@@ -1,0 +1,167 @@
+import {useEffect,useState} from 'react';
+import {Link,useNavigate,useParams} from 'react-router-dom';
+import {request,subjectLabels,type Subject} from './api';
+import {Passages,ChoiceList} from './QuestionReview';
+import './papers.css';
+
+const base='/teacher/papers';
+type Meta={title:string;subject:Subject;durationMinutes:number|null;yearLevel:number|null};
+type Item={id?:string;text:string;options:string[];correctIndex:number|null;explanation:string;approved?:boolean};
+type Summary=Meta&{id:string;status:string;revision:number;sourceType:string};
+type Paper=Summary&{passage:string;questions:Item[]};
+type Listing={papers:(Summary&{_count:{items:number}})[];total:number};
+type Preview=Meta&{passage:string;questions:Pick<Item,'text'|'options'>[]};
+const subjects=Object.entries(subjectLabels).map(([k,v])=><option key={k} value={k}>{v}</option>);
+const empty:Meta={title:'',subject:'math',durationMinutes:30,yearLevel:null};
+
+export function Papers(){
+ const {id}=useParams();
+ return <section className="papers">{id?<Editor key={id} id={id}/>:<Library/>}</section>;
+}
+
+function Library(){
+ const [filters,setFilters]=useState({title:'',status:'',subject:'',sourceType:''});
+ const [page,setPage]=useState(1);
+ const [data,setData]=useState<Listing>();
+ const [error,setError]=useState('');
+ useEffect(()=>{
+  let active=true;
+  const params=new URLSearchParams({page:String(page)});
+  for(const [key,value] of Object.entries(filters))if(value)params.set(key,value);
+  setError('');setData(undefined);
+  const timer=setTimeout(()=>request<Listing>(base+'?'+params).then(result=>{
+   if(active)setData(result);
+  }).catch(e=>{if(active)setError(e.message)}),180);
+  return ()=>{active=false;clearTimeout(timer)};
+ },[filters,page]);
+ function filter(key:keyof typeof filters,value:string){setFilters({...filters,[key]:value});setPage(1)}
+ return <div className="card">
+  <div className="paperRow"><h1>My Papers</h1><Link to="/papers/new">Create Paper</Link></div>
+  <div className="paperRow">
+   <label>Title<input type="search" value={filters.title} onChange={e=>filter('title',e.target.value)}/></label>
+   <label>Subject<select value={filters.subject} onChange={e=>filter('subject',e.target.value)}><option value="">All subjects</option>{subjects}</select></label>
+   <label>Status<select value={filters.status} onChange={e=>filter('status',e.target.value)}><option value="">All statuses</option>
+    {['DRAFT','IN_REVIEW','READY','ARCHIVED','PROCESSING','FAILED'].map(s=><option key={s}>{s}</option>)}</select></label>
+   <label>Source<select value={filters.sourceType} onChange={e=>filter('sourceType',e.target.value)}><option value="">All sources</option>
+    {['MANUAL','PDF','AI'].map(s=><option key={s}>{s}</option>)}</select></label>
+  </div>
+  {error?<p role="alert">{error}</p>:!data?<p>Loading…</p>:<>
+   {!data.total&&<p>No matching papers. Create a paper or change your filters.</p>}
+   {data.papers.map(p=><article key={p.id} className="paperRow paperEntry">
+    <Link to={'/papers/'+p.id}>{p.title}</Link>
+    <span>{subjectLabels[p.subject]} · {p._count.items} questions · {p.sourceType}</span>
+    <strong>{p.status.replace('_',' ')}</strong>
+   </article>)}
+   {data.total>10&&<div className="paperRow"><button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
+    Page {page} of {Math.ceil(data.total/10)}
+    <button disabled={page*10>=data.total} onClick={()=>setPage(page+1)}>Next</button></div>}
+  </>}
+ </div>;
+}
+
+function Editor({id}:{id:string}){
+ const creating=id==='new';
+ const path=base+'/'+id;
+ const navigate=useNavigate();
+ const [p,set]=useState<Paper>({...empty,id,revision:0,status:'DRAFT',sourceType:'MANUAL',questions:[],passage:''});
+ const [preview,show]=useState<Preview>();
+ const [removed,remove]=useState<string[]>([]);
+ const [dirty,mark]=useState(false);
+ const [error,report]=useState('');
+ const [busy,lock]=useState(!creating);
+ const readonly=p.status==='ARCHIVED'||p.sourceType!=='MANUAL';
+ useEffect(()=>{
+  if(creating)return;
+  let active=true;
+  request<Paper>(path).then(data=>{if(active)set(data)}).catch(e=>{if(active)report(e.message)})
+   .finally(()=>{if(active)lock(false)});
+  return ()=>{active=false};
+ },[path,creating]);
+ useEffect(()=>{
+  if(!dirty)return;
+  const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=true};
+  window.addEventListener('beforeunload',warn);
+  return ()=>window.removeEventListener('beforeunload',warn);
+ },[dirty]);
+ function edit(patch:Partial<Paper>){set({...p,...patch});mark(true)}
+ function update(i:number,patch:Partial<Item>){
+  edit({questions:p.questions.map((q,j)=>i===j?{...q,...patch,approved:false}:q)});
+ }
+ function move(i:number,d:number){
+  const questions=[...p.questions];
+  [questions[i],questions[i+d]]=[questions[i+d],questions[i]];
+  edit({questions});
+ }
+ async function run(action:string){
+  lock(true);report('');
+  try{
+   if(action==='preview'){show(await request<Preview>(path+'/preview'));return}
+   const {title,subject,durationMinutes,yearLevel,revision,passage}=p;
+   const meta={title,subject,durationMinutes,yearLevel};
+   const result=creating?await request<Paper>(base,'POST',meta):
+    action==='save'?await request<Paper>(path,'PATCH',{...meta,passage,revision,removedIds:removed,
+     questions:p.questions.map(({approved,...item})=>item)}):
+    await request<Paper>(path+'/'+action,'POST',{revision});
+   mark(false);remove([]);
+   if(result.id!==id)navigate('/papers/'+result.id);
+   else set(result);
+  }catch(e){report((e as Error).message)}finally{lock(false)}
+ }
+ if(!creating&&!p.revision)return <p role="status">{error||'Loading paper…'}</p>;
+ if(preview)return <div className="card">
+  <button className="secondary" onClick={()=>show(undefined)}>Back to paper</button>
+  <h1>{preview.title}</h1><p>Student preview · Answers are not saved</p>
+  {preview.passage&&<Passages group={{id,title:'Reading passage',passages:[{label:'',text:preview.passage}]}}/>}
+  {preview.questions.map((q,i)=><article key={i}><h2>Question {i+1}</h2>
+   <ChoiceList text={q.text} options={q.options} name={'preview'+i}/></article>)}
+ </div>;
+ const reviewed=p.questions.filter(q=>q.approved).length;
+ return <fieldset className="paperShell" disabled={busy}>
+  <div className="card">
+   <Link to="/papers" onClick={e=>{if(dirty&&!confirm('Discard unsaved edits?'))e.preventDefault()}}>My Papers</Link>
+   <h1>{creating?'Create Paper':p.title}</h1>
+   {creating?<p>Manual entry · PDF import and AI generation are not available yet.</p>:
+    <p role="status">{dirty?'Unsaved changes':p.status.replace('_',' ')+' · Version '+p.revision} · {reviewed}/{p.questions.length} reviewed</p>}
+   <fieldset disabled={readonly} className="paperRow">
+    <label>Title<input maxLength={100} value={p.title} onChange={e=>edit({title:e.target.value})}/></label>
+    <label>Subject<select value={p.subject} onChange={e=>edit({subject:e.target.value as Subject})}>{subjects}</select></label>
+    <label>Year (optional)<input type="number" min="1" max="12" value={p.yearLevel??''} onChange={e=>edit({yearLevel:e.target.value?Number(e.target.value):null})}/></label>
+    <label>Minutes<input type="number" min="1" max="600" value={p.durationMinutes??''} onChange={e=>edit({durationMinutes:e.target.value?Number(e.target.value):null})}/></label>
+   </fieldset>
+   {!creating&&p.subject==='reading'&&<label>Shared reading passage<textarea rows={6} disabled={readonly} value={p.passage} onChange={e=>edit({passage:e.target.value})}/></label>}
+   {!creating&&<div className="paperRow">
+    <button disabled={dirty} onClick={()=>run('preview')}>Student preview</button>
+    <button disabled={dirty||p.sourceType!=='MANUAL'} onClick={()=>run('duplicate')}>Duplicate</button>
+    {!readonly&&<button disabled={dirty} onClick={()=>confirm('Archive this paper? It will become read-only.')&&run('archive')}>Archive</button>}
+   </div>}
+  </div>
+  {p.questions.map((q,i)=><fieldset className="card" disabled={readonly} key={q.id??i}>
+   <div className="paperRow"><h2>Question {i+1}</h2>
+    <button disabled={!i} onClick={()=>move(i,-1)}>Move up</button>
+    <button disabled={i===p.questions.length-1} onClick={()=>move(i,1)}>Move down</button>
+    <button onClick={()=>{
+     if(q.id)remove([...removed,q.id]);
+     edit({questions:p.questions.filter((_,j)=>j!==i)});
+    }}>Remove</button>
+   </div>
+   <label>Question text<textarea value={q.text} onChange={e=>update(i,{text:e.target.value})}/></label>
+   <p>Choose the correct answer after checking all options.</p>
+   {q.options.map((option,j)=><div className="optionRow" key={j}>
+    <input type="radio" aria-label={'Correct option '+(j+1)} name={'key'+i} checked={q.correctIndex===j} onChange={()=>update(i,{correctIndex:j})}/>
+    <input aria-label={'Option '+(j+1)} value={option} onChange={e=>update(i,{options:q.options.map((v,k)=>k===j?e.target.value:v)})}/>
+    <button disabled={q.options.length<=2} aria-label={'Remove option '+(j+1)} onClick={()=>update(i,{options:q.options.filter((_,k)=>k!==j),correctIndex:null})}>×</button>
+   </div>)}
+   <button disabled={q.options.length>=8} onClick={()=>update(i,{options:[...q.options,'']})}>Add option</button>
+   <label>Explanation<textarea value={q.explanation} onChange={e=>update(i,{explanation:e.target.value})}/></label>
+   <button disabled={dirty||q.approved||q.correctIndex===null||!q.explanation.trim()} onClick={()=>run('questions/'+q.id+'/approve')}>{q.approved?'Reviewed':'Approve question '+(i+1)}</button>
+  </fieldset>)}
+  <div className="card paperBar">
+   {error&&<p className="error" role="alert">{error}</p>}
+   {!readonly&&<div className="paperRow">
+    {!creating&&<button onClick={()=>edit({questions:[...p.questions,{text:'',options:['',''],correctIndex:null,explanation:''}]})}>Add question</button>}
+    <button className="primary" disabled={!p.title.trim()||!dirty} onClick={()=>run('save')}>{creating?'Create draft':'Save draft'}</button>
+    {!creating&&<button disabled={dirty||!reviewed||reviewed!==p.questions.length||p.status==='READY'} onClick={()=>run('approve')}>Approve paper</button>}
+   </div>}
+  </div>
+ </fieldset>;
+}
