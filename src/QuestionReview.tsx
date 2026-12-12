@@ -21,3 +21,18 @@ export default function QuestionReview({items, answerLabel = 'Your answer'}: {it
   <p className="muted">{questionText(question.explanation)}</p>
  </article>)}</>;
 }
+
+export function ChoiceList({text,options,name,dropdown,selected,disabled,onAnswer}:{
+ text:string;options:string[];name:string;dropdown?:boolean;selected?:number|null;
+ disabled?:boolean;onAnswer?:(value:number|null)=>void
+}){
+ return <><p className="prompt">{questionText(text)}</p>
+  {dropdown?<label>Answer <select value={selected??''} disabled={disabled} onChange={event=>onAnswer?.(event.target.value===''?null:Number(event.target.value))}>
+   <option value="">Choose an answer</option>
+   {options.map((option,i)=><option key={i} value={i}>{questionText(option)}</option>)}
+  </select></label>:options.map((option,i)=><label className={'choice '+(selected===i?'chosen':'')} key={i}>
+   <input type="radio" name={'q-'+name} checked={selected===undefined?undefined:selected===i} disabled={disabled} onChange={()=>onAnswer?.(i)}/>
+   <span><strong>{String.fromCharCode(65+i)}.</strong> {questionText(option)}</span>
+  </label>)}
+ </>;
+}
