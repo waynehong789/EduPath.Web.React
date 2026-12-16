@@ -11,8 +11,16 @@
 .optionRow input[type=radio] {width:20px;height:20px;flex-shrink:0}
 .papers button:not(.primary) {padding:8px 12px;border-radius:6px;background:#edf4fc;color:#204676;border:1px solid #bdcfe2}
 .papers button:disabled {opacity:.55;cursor:default}
+.papers .paperEntry button.deletePaper {color:#9d2020;background:#fff;border-color:#dfacac}
+.papers .paperEntry button.deletePaper:hover {background:#fff1f1}
+.paperEntry small {max-width:16rem;color:#52627a}
 .paperBar {position:sticky;bottom:0;z-index:2;box-shadow:0 -3px 14px #102c4914}
 .paperBar:empty {display:none}
+.approvalControl {position:relative;display:inline-block;max-width:100%}
+.approvalControl button:disabled {pointer-events:none}
+.approvalControl [role=tooltip] {display:none;position:absolute;bottom:100%;left:0;width:max-content;max-width:min(16rem,65vw);padding:.5rem .75rem;border-radius:6px;background:#142f51;color:white;font-size:.9rem;z-index:4}
+.approvalControl:hover [role=tooltip],.approvalControl:focus [role=tooltip] {display:block}
+.paperBar .approvalControl [role=tooltip] {left:auto;right:0}
 .papers :focus {scroll-margin-bottom:160px}
 
 .pdfCompare {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start}

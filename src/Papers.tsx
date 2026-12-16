@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useState} from 'react';
+import {useCallback,useEffect,useId,useState} from 'react';
 import {UploadPdf,Original,Source,type PdfInfo,type Origin} from './PdfPaper';
 import {GeneratePaper,JobProgress} from './GeneratePaper';
 import {Link,useNavigate,useParams} from 'react-router-dom';
@@ -8,13 +8,31 @@ import './papers.css';
 
 const base='/teacher/papers';
 type Meta={title:string;subject:Subject;durationMinutes:number|null;yearLevel:number|null};
-type Item={pdf?:Origin;answerSource?:string;id?:string;text:string;options:string[];correctIndex:number|null;explanation:string;approved?:boolean};
+type Item={passageIndex?:number;pdf?:Origin;answerSource?:string;id?:string;text:string;options:string[];correctIndex:number|null;explanation:string;approved?:boolean};
 type Summary=Meta&{id:string;status:string;revision:number;sourceType:string};
-type Paper=Summary&{jobId?:string;pdf?:PdfInfo;passage:string;questions:Item[]};
-type Listing={papers:(Summary&{_count:{items:number}})[];total:number};
-type Preview=Meta&{contentVersion:number;readingGroup?:ReadingGroup;passage:string;questions:(Pick<Item,'text'|'options'>&{questionId?:string})[]};
+type Paper=Summary&{passages?:string[];jobId?:string;pdf?:PdfInfo;passage:string;questions:Item[]};
+type Listing={papers:(Summary&{_count:{items:number};deleteBlocked:string|null})[];total:number};
+type Preview=Meta&{contentVersion:number;readingGroup?:ReadingGroup;passage:string;questions:(Pick<Item,'text'|'options'>&{questionId?:string;readingGroup?:ReadingGroup})[]};
 const subjects=Object.entries(subjectLabels).map(([k,v])=><option key={k} value={k}>{v}</option>);
 const empty:Meta={title:'',subject:'math',durationMinutes:30,yearLevel:null};
+
+function ApprovalButton({label,reason,onApprove}:{label:string;reason:string;onApprove:()=>void}){
+ const hint=useId();
+ return <span className="approvalControl" tabIndex={reason?0:undefined}
+  aria-label={reason?label:undefined} aria-describedby={reason?hint:undefined}>
+  <button type="button" disabled={!!reason} aria-describedby={reason?hint:undefined} onClick={onApprove}>{label}</button>
+  {reason&&<span role="tooltip" id={hint}>{reason}</span>}
+ </span>;
+}
+
+function missingContent(q:Item){
+ if(!q.text.trim())return 'Enter the question text.';
+ const choices=q.options.map(s=>s.trim().toLowerCase());
+ if(choices.length<2||choices.length>8||choices.includes('')||new Set(choices).size!==choices.length)
+  return 'Provide 2–8 distinct, non-empty options.';
+ if(q.correctIndex===null||q.correctIndex<0||q.correctIndex>=choices.length)return 'Select the correct answer.';
+ return '';
+}
 
 export function Papers(){
  const {id}=useParams();
@@ -25,6 +43,19 @@ function Library(){
  const [filters,setFilters]=useState({title:'',status:'',subject:'',sourceType:''});
  const [page,setPage]=useState(1);
  const [data,setData]=useState<Listing>();
+ const [deleting,setDeleting]=useState('');
+ const [notice,setNotice]=useState('');
+ const [refresh,refreshList]=useState(0);
+ async function deletePaper(p:Summary){
+  if(deleting||!confirm('Permanently delete “'+p.title+'” from My Papers? This cannot be undone. Private questions and uploaded originals are kept separately.'))return;
+  setDeleting(p.id);
+  setNotice('');
+  try{
+   await request(base+'/'+p.id,'DELETE',{revision:p.revision});
+   setNotice('Deleted “'+p.title+'”.');
+  }catch(e){setNotice((e as Error).message)}
+  finally{setDeleting('');refreshList(n=>n+1)}
+ }
  const [error,setError]=useState('');
  useEffect(()=>{
   let active=true;
@@ -32,13 +63,17 @@ function Library(){
   for(const [key,value] of Object.entries(filters))if(value)params.set(key,value);
   setError('');setData(undefined);
   const timer=setTimeout(()=>request<Listing>(base+'?'+params).then(result=>{
-   if(active)setData(result);
+   if(!active)return;
+   const lastPage=Math.max(1,Math.ceil(result.total/10));
+   if(page>lastPage)setPage(lastPage);
+   else setData(result);
   }).catch(e=>{if(active)setError(e.message)}),180);
   return ()=>{active=false;clearTimeout(timer)};
- },[filters,page]);
+ },[filters,page,refresh]);
  function filter(key:keyof typeof filters,value:string){setFilters({...filters,[key]:value});setPage(1)}
  return <div className="card">
   <div className="paperRow"><h1>My Papers</h1><Link to="/papers/new">Create Paper</Link></div>
+  <div role="status">{notice}</div>
   <div className="paperRow">
    <label>Title<input type="search" value={filters.title} onChange={e=>filter('title',e.target.value)}/></label>
    <label>Subject<select value={filters.subject} onChange={e=>filter('subject',e.target.value)}><option value="">All subjects</option>{subjects}</select></label>
@@ -53,6 +88,9 @@ function Library(){
     <Link to={'/papers/'+p.id}>{p.title}</Link>
     <span>{subjectLabels[p.subject]} · {p._count.items} questions · {p.sourceType}</span>
     <strong>{p.status.replace('_',' ')}</strong>
+    {p.deleteBlocked?<small>{p.deleteBlocked}</small>:
+     <button className="deletePaper" disabled={!!deleting} aria-label={'Delete '+p.title}
+      onClick={()=>deletePaper(p)}>{deleting===p.id?'Deleting…':'Delete'}</button>}
    </article>)}
    {data.total>10&&<div className="paperRow"><button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
     Page {page} of {Math.ceil(data.total/10)}
@@ -99,6 +137,17 @@ function Editor({id}:{id:string}){
   [questions[i],questions[i+d]]=[questions[i+d],questions[i]];
   edit({questions});
  }
+ const passages=p.passages??[p.passage];
+ function changePassage(index:number,text:string){
+  edit({passages:passages.map((v,i)=>i===index?text:v),
+   questions:p.questions.map(q=>(q.passageIndex??0)===index?{...q,approved:false}:q)});
+ }
+ function removePassage(index:number){
+  edit({passages:passages.filter((_,i)=>i!==index),questions:p.questions.map(q=>{
+   const n=q.passageIndex??0;
+   return {...q,passageIndex:n>index?n-1:n};
+  })});
+ }
  async function run(action:string){
   lock(true);report('');
   try{
@@ -107,11 +156,18 @@ function Editor({id}:{id:string}){
     await refresh();return;
    }
    if(action==='preview'){show(await request<Preview>(path+'/preview'));return}
-   const {title,subject,durationMinutes,yearLevel,revision,passage}=p;
+   const {title,subject,durationMinutes,yearLevel,revision}=p;
    const meta={title,subject,durationMinutes,yearLevel};
+   if(action==='rescan'&&p.pdf){
+    const {documentId,start,end,answers}=p.pdf;
+    const job=await request<{paperId:string}>(base+'/from-pdf','POST',{
+     ...meta,title:title.slice(0,91)+' (rescan)',documentId,start,end,answers,useAI:false});
+    navigate('/papers/'+job.paperId);
+    return;
+   }
    const result=creating?await request<Paper>(base,'POST',meta):
-    action==='save'?await request<Paper>(path,'PATCH',{...meta,passage,revision,removedIds:removed,
-     questions:p.questions.map(({approved,pdf,answerSource,...item})=>item)}):
+    action==='save'?await request<Paper>(path,'PATCH',{...meta,passage:passages[0],passages:subject==='reading'?passages:undefined,revision,removedIds:removed,
+     questions:p.questions.map(({approved,pdf,answerSource,passageIndex,...item})=>({...item,passageIndex:subject==='reading'?passageIndex??0:undefined}))}):
     await request<Paper>(path+'/'+action,'POST',{revision});
    mark(false);remove([]);
    if(result.id!==id)navigate('/papers/'+result.id);
@@ -122,11 +178,24 @@ function Editor({id}:{id:string}){
  if(preview)return <div className="card">
   <button className="secondary" onClick={()=>show(undefined)}>Back to paper</button>
   <h1>{preview.title}</h1><p>Student preview · Answers are not saved</p>
-  {preview.passage&&<Passages context={{...preview.questions[0],contentVersion:preview.contentVersion}} group={preview.readingGroup??{id,title:'Reading passage',passages:[{label:'',text:preview.passage}]}}/>}
-  {preview.questions.map((q,i)=><article key={i}><h2>Question {i+1}</h2>
+  {preview.questions.map((q,i)=><article key={i}>
+   {i===0&&preview.readingGroup&&<Passages context={{...q,contentVersion:preview.contentVersion}} group={preview.readingGroup}/>}
+   {q.readingGroup&&preview.questions[i-1]?.readingGroup?.id!==q.readingGroup.id&&
+    <Passages context={{...q,contentVersion:preview.contentVersion}} group={q.readingGroup}/>}
+   <h2>Question {i+1}</h2>
    <ChoiceList context={{...q,contentVersion:preview.contentVersion}} text={q.text} options={q.options} name={'preview'+i}/></article>)}
  </div>;
  const reviewed=p.questions.filter(q=>q.approved).length;
+ const blocked=busy?'Please wait for the current request to finish.':
+  readonly?'This paper is read-only.':dirty?'Save your draft first.':'';
+ const passageNeeded=(q:Item)=>p.subject==='reading'&&!passages[q.passageIndex??0]?.trim()?'Add the linked reading passage.':'';
+ const incomplete=p.questions.findIndex(q=>passageNeeded(q)||missingContent(q));
+ const sourceReason=blocked||(!p.pdf?.available?'Finish importing the PDF first.':
+  !p.questions.length?'Add a question first.':
+  (incomplete>=0?'Question '+(incomplete+1)+' needs attention. '+(passageNeeded(p.questions[incomplete])||missingContent(p.questions[incomplete])):''));
+ const paperReason=blocked||(p.status==='READY'?'This paper is already approved.':
+  !p.questions.length?'Add a question first.':reviewed!==p.questions.length?'Approve every question first.':
+  p.sourceType==='PDF'&&!p.pdf?.checked?'Check the original PDF and confirm the source first.':'');
  return <fieldset className="paperShell" disabled={busy}>
   <div className="card">
    <Link to="/papers" onClick={e=>{if(dirty&&!confirm('Discard unsaved edits?'))e.preventDefault()}}>My Papers</Link>
@@ -146,7 +215,18 @@ function Editor({id}:{id:string}){
     {creating&&upload&&<UploadPdf meta={{title:p.title,subject:p.subject,yearLevel:p.yearLevel,durationMinutes:p.durationMinutes}}/>}
    {creating&&ai&&<GeneratePaper subject={p.subject} title={p.title} yearLevel={p.yearLevel}/>}
    {p.jobId&&p.status!=='ARCHIVED'&&<JobProgress key={p.jobId} id={p.jobId} revision={p.revision} disabled={dirty||busy} refresh={refresh}/>}
-   {!creating&&p.subject==='reading'&&<label>Shared reading passage<textarea rows={6} disabled={readonly} value={p.passage} onChange={e=>edit({passage:e.target.value})}/></label>}
+   {!creating&&p.subject==='reading'&&<fieldset disabled={readonly}>
+    <legend>Reading passages</legend>
+    {passages.map((text,index)=>{
+     const linked=p.questions.flatMap((q,n)=>(q.passageIndex??0)===index?[n+1]:[]);
+     return <div key={index}>
+      <label>Passage {index+1}<textarea rows={6} value={text} onChange={e=>changePassage(index,e.target.value)}/></label>
+      <p>{linked.length?'Questions '+linked.join(', '):'No linked questions. Assign questions below or remove this passage before saving.'}</p>
+      {!linked.length&&passages.length>1&&<button onClick={()=>removePassage(index)}>Remove passage {index+1}</button>}
+     </div>;
+    })}
+    <button onClick={()=>edit({passages:[...passages,'']})}>Add passage</button>
+   </fieldset>}
    {!creating&&<div className="paperRow">
     <button disabled={dirty} onClick={()=>run('preview')}>Student preview</button>
     <button disabled={dirty||p.status==='PROCESSING'||!!p.pdf&&!p.pdf.checked} onClick={()=>run('duplicate')}>Duplicate</button>
@@ -155,10 +235,13 @@ function Editor({id}:{id:string}){
   </div>
   {p.pdf&&<div className="card">
    <h2>Check against the original</h2>
-   {p.pdf.useAI!==undefined&&<p>{p.pdf.useAI?'AI assistance requested':'Local extraction only. Add missing answers and explanations manually.'}</p>}
+   {!readonly&&<button disabled={dirty||busy} onClick={()=>{
+    if(confirm('Run local OCR on the original PDF and create a separate draft? Your current paper will be kept. No AI requests will be made.'))void run('rescan');
+   }}>Rescan into new draft</button>}
+   {p.pdf.useAI!==undefined&&<p>{p.pdf.useAI?'AI assistance requested':'Local extraction only. Select missing answers. Explanations are optional.'}</p>}
    {p.pdf.issues.map((s,i)=><p key={i}>{s}</p>)}
-   {p.pdf.checked?<p>Source checked</p>:<><p>Retry before editing. Check all pages, restore missing content, remove any answers from question text and resolve conflicts. Save corrections before confirming.</p>
-    <button disabled={!p.pdf.available||dirty||readonly} onClick={()=>run('confirm-source')}>I checked every page and resolved all issues</button></>}
+   {p.pdf.checked?<p>Source checked</p>:<><p>You can approve saved questions individually. Before approving the paper, compare every page, restore missing content, remove answers from question text and resolve conflicts.</p>
+    <ApprovalButton reason={sourceReason} onApprove={()=>run('confirm-source')} label="I checked every page and resolved all issues"/></>}
   </div>}
   <div className={p.pdf?'pdfCompare':''}>
   {p.pdf&&<Original pdf={p.pdf} page={page??p.pdf.start} go={go}/>}
@@ -196,6 +279,11 @@ function Editor({id}:{id:string}){
     }}>Remove</button>
    </div>
    {q.pdf&&<><Source origin={q.pdf} go={go}/><small>{q.answerSource||'Answer unresolved'}</small></>}
+   {p.subject==='reading'&&<label>Reading passage for question {i+1}
+    <select value={q.passageIndex??0} onChange={e=>update(i,{passageIndex:Number(e.target.value)})}>
+     {passages.map((_,index)=><option key={index} value={index}>Passage {index+1}</option>)}
+    </select>
+   </label>}
    <label>Question text<textarea value={q.text} onChange={e=>update(i,{text:e.target.value})}/></label>
    <p>Choose the correct answer after checking all options.</p>
    {q.options.map((option,j)=><div className="optionRow" key={j}>
@@ -204,19 +292,21 @@ function Editor({id}:{id:string}){
     <button disabled={q.options.length<=2} aria-label={'Remove option '+(j+1)} onClick={()=>update(i,{options:q.options.filter((_,k)=>k!==j),correctIndex:null})}>×</button>
    </div>)}
    <button disabled={q.options.length>=8} onClick={()=>update(i,{options:[...q.options,'']})}>Add option</button>
-   <label>Explanation<textarea value={q.explanation} onChange={e=>update(i,{explanation:e.target.value})}/></label>
+   <label>Explanation (optional)<textarea value={q.explanation} onChange={e=>update(i,{explanation:e.target.value})}/></label>
    {p.sourceType==='AI'&&q.id&&<button disabled={dirty} onClick={()=>{
     if(confirm('Generate a replacement for question '+(i+1)+'? The paper will need approval again.'))void run('questions/'+q.id+'/regenerate');
    }}>Regenerate question {i+1}</button>}
-   <button disabled={dirty||!!p.pdf&&!p.pdf.checked||q.approved||q.correctIndex===null||!q.explanation.trim()} onClick={()=>run('questions/'+q.id+'/approve')}>{q.approved?'Reviewed':'Approve question '+(i+1)}</button>
+   <ApprovalButton label={q.approved?'Reviewed':'Approve question '+(i+1)}
+    reason={blocked||(q.approved?'This question is already approved.':passageNeeded(q)||missingContent(q))}
+    onApprove={()=>run('questions/'+q.id+'/approve')}/>
   </fieldset>)}
   </div></div>
   {!(creating&&(ai||upload))&&<div className="card paperBar">
    {error&&<p className="error" role="alert">{error}</p>}
    {!readonly&&<div className="paperRow">
-    {!creating&&<button onClick={()=>edit({questions:[...p.questions,{text:'',options:['',''],correctIndex:null,explanation:''}]})}>Add question</button>}
+    {!creating&&<button onClick={()=>edit({questions:[...p.questions,{passageIndex:passages.length-1,text:'',options:['',''],correctIndex:null,explanation:''}]})}>Add question</button>}
     <button className="primary" disabled={!p.title.trim()||!dirty} onClick={()=>run('save')}>{creating?'Create draft':'Save draft'}</button>
-    {!creating&&<button disabled={dirty||!reviewed||reviewed!==p.questions.length||p.status==='READY'} onClick={()=>run('approve')}>Approve paper</button>}
+    {!creating&&<ApprovalButton label="Approve paper" reason={paperReason} onApprove={()=>run('approve')}/>}
    </div>}
   </div>}
  </fieldset>;

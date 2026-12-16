@@ -76,6 +76,6 @@ export function JobProgress({id,revision,disabled,refresh}:{id:string;revision:n
    <p>{job.requestedCount-job.generatedCount>0&&<strong>{job.requestedCount-job.generatedCount} still needed. </strong>}
     {job.errorCode==='QUOTA_EXHAUSTED'?'The AI provider quota is exhausted. Ask the administrator to check billing before retrying. ':
      job.errorCode==='NOT_CONFIGURED'?'Check the AI provider settings on the worker. ':job.errorCode&&job.errorCode+' · '}
-    Check every question, answer and explanation before approval.</p>}
+    Check every question and answer, including any optional explanation.</p>}
  </section>;
 }

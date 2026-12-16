@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {request} from './api';
 
-export type PdfInfo={useAI?:boolean;documentId:string;start:number;end:number;checked:boolean;issues:string[];available:boolean};
+export type PdfInfo={useAI?:boolean;answers?:string;documentId:string;start:number;end:number;checked:boolean;issues:string[];available:boolean};
 export type Origin={number:number;section:string;page:number;keys:number[][];suggestion:number|null;boxes:number[][]};
 
 export function UploadPdf({meta}:{meta:{title:string;subject:string;durationMinutes:number|null;yearLevel:number|null}}){
@@ -38,7 +38,7 @@ export function UploadPdf({meta}:{meta:{title:string;subject:string;durationMinu
    </select></label>
    <p id="pdf-mode">{useAI
     ? 'The configured AI provider will receive extracted question text and choices. Charges may apply. If AI is unavailable, you can still review the draft manually.'
-    : 'No AI requests. Local OCR and answer key matching still run. Add missing answers and explanations yourself.'}</p>
+    : 'No AI requests. Local OCR and answer key matching still run. Select missing answers yourself. Explanations are optional.'}</p>
    <button className="primary" disabled={!file||!meta.title.trim()} onClick={submit}>{busy?'Uploading…':'Import questions'}</button>
   </div>
   {error&&<p role="alert">{error}</p>}
