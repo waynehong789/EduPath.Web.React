@@ -18,3 +18,5 @@
 .figureBox img{display:block;max-width:none;height:auto}
 .figureBox button{margin:.4rem 0}
 .review>div{white-space:pre-wrap;margin:.6rem 0}
+button.secondary.deleteAssignment{color:#9d2020;background:#fff;border:1px solid #dfacac}
+button.secondary.deleteAssignment:hover{background:#fff1f1}

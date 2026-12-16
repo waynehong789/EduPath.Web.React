@@ -51,6 +51,15 @@ export function ClassroomAssignments({classroomId, students}: {classroomId: stri
   }
  }
 
+ function deleteAssignment(assignment:Assignment) {
+  if(busy||!window.confirm('Delete “'+assignment.title+'” for all recipients?\n\nThis removes the assignment from My Tasks and stops unfinished attempts. Completed results and the original paper will be kept. You cannot undo this action.'))return;
+  void run(async()=>{
+   await request('/assignments/'+assignment.id,'DELETE');
+   setData(current=>current&&{...current,assignments:current.assignments.filter(item=>item.id!==assignment.id)});
+   setNotice('Deleted “'+assignment.title+'”.');
+  });
+ }
+
  function assign(event: FormEvent) {
   event.preventDefault();
   const test = data?.tests.find(item => `${item.subject}/${item.mode}` === assessment);
@@ -125,6 +134,8 @@ export function ClassroomAssignments({classroomId, students}: {classroomId: stri
   {data?.assignments.map(assignment => <details key={assignment.id}>
    <summary><strong>{assignment.title}</strong> · {assignment.submitted}/{assignment.visible} submitted</summary>
    <p>{subjectLabels[assignment.subject]} · {assignment.minutes} min {assignment.teacherPaperRevision&&'(v'+assignment.teacherPaperRevision+')'} / Due {formatDue(assignment.dueAt)}</p>
+   <button type="button" className="secondary deleteAssignment" disabled={busy}
+    aria-label={'Delete assignment '+assignment.title} onClick={()=>deleteAssignment(assignment)}>Delete assignment</button>
    <AssignmentReport key={students.map(s=>s.id).join()} id={assignment.id}/>
   </details>)}
  </section>;
